@@ -1,0 +1,19 @@
+services:
+  db:
+    # Includes PostgreSQL and pgvector, reserved for the later RAG sprint.
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: courseflow
+      POSTGRES_USER: courseflow
+      POSTGRES_PASSWORD: courseflow_local
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - courseflow_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U courseflow -d courseflow"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+volumes:
+  courseflow_pgdata:
