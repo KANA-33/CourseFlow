@@ -238,6 +238,19 @@ choices without answer keys, then call `submit_quiz` with one zero-based choice
 index per question. The service calculates and saves the score in
 `quiz_attempts` within the caller's transaction.
 
+### Review API
+
+`POST /api/v1/courses/{course_id}/study-content` accepts `file_id` and
+`topic` and returns the saved review with HTTP 201. Read it with
+`GET /api/v1/courses/{course_id}/study-content/{content_id}`. The response
+includes the title, summary, file ID, and citations with original source pages.
+
+Production callers need a login integration for
+`app.api.access.get_authenticated_user_id` and a server-side file authorization
+provider for `get_authorized_file_ids`. The default identity dependency returns
+401 and the default file dependency grants no access. The PostgreSQL integration
+test supplies both dependencies in-process and mocks OpenAI.
+
 ## 11. Troubleshooting
 
 | Problem | Suggested fix |

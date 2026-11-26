@@ -86,6 +86,10 @@ DRAFT_TYPES = {"preview": PreviewDraft, "review": ReviewDraft, "quiz": QuizDraft
 GenerateReview = Callable[[str, list[ReviewSource]], object]
 
 
+class ReviewSourceUnavailable(LookupError):
+    """The file or its indexed text cannot be used in this scope."""
+
+
 def create_review(
     db: Session,
     *,
@@ -114,7 +118,7 @@ def create_review(
         )
     )
     if course_file is None:
-        raise LookupError("No authorized, imported course file was found.")
+        raise ReviewSourceUnavailable("No authorized, imported course file was found.")
 
     topic = topic.strip()
     if not topic:
@@ -130,7 +134,7 @@ def create_review(
         query_embedding=vectors[0],
     )
     if not chunks:
-        raise LookupError("No indexed source chunks were found.")
+        raise ReviewSourceUnavailable("No indexed source chunks were found.")
 
     sources: list[ReviewSource] = [
         {"chunk_id": chunk.id, "text": chunk.chunk_text} for chunk in chunks
