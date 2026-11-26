@@ -1,8 +1,6 @@
 """MVP tables adapted from the agreed CourseFlow ERD/SQL.
 
 Canvas IDs are strings to support large integer and string identifiers.
-The initial version intentionally stores vector_ref only; a later migration
-will add pgvector embeddings when the embedding model/dimensions are chosen.
 """
 from datetime import datetime
 from sqlalchemy import (
@@ -11,6 +9,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+from pgvector.sqlalchemy import Vector
 from app.db.base import Base
 
 JSONType = JSON().with_variant(JSONB(), "postgresql")
@@ -131,6 +130,7 @@ class DocumentChunk(Base):
     chunk_text: Mapped[str] = mapped_column(Text)
     source_page: Mapped[int | None] = mapped_column(Integer)
     vector_ref: Mapped[str | None] = mapped_column(String(255))
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(1536).with_variant(JSON(), "sqlite"))
 
 
 class QuizAttempt(Base):
