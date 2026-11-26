@@ -160,6 +160,20 @@ python -m pytest -q
 
 The current suite contains basic unit tests and lightweight API checks. It does not require a live Canvas account, an LLM service, or a running PostgreSQL instance. Passing these tests is **not** equivalent to passing full Canvas/RAG integration tests.
 
+GitHub Actions also runs the document pipeline tests against a fresh PostgreSQL
+database with pgvector. To reproduce this locally, create a separate test
+database and set both `DATABASE_URL` and `COURSEFLOW_TEST_DATABASE_URL` to its
+SQLAlchemy connection URL, then run:
+
+```bash
+python -m alembic upgrade head
+python -m alembic check
+python -m pytest -q tests/integration
+```
+
+The integration tests generate synthetic PDFs and use deterministic vectors and
+study content. They roll back test data and require no API key.
+
 ## 9. Preview Document Extraction and Chunking
 
 Use non-sensitive test documents:
