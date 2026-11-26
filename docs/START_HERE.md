@@ -173,7 +173,58 @@ Supported input types are `.pdf` (with extractable text), `.pptx`, `.txt`, and `
 
 `--size` controls the target chunk length in characters; `--overlap` controls shared characters between adjacent chunks and must be smaller than `--size`. The tool prints extraction/chunk information and previews. It does **not** write chunks to the database, generate embeddings, or call an LLM.
 
-## 10. Troubleshooting
+## 10. Import a Local Document
+
+Apply the migrations first. Use a trusted local document that belongs to an existing
+`course_files` record, then pass that record's database ID and the document path:
+
+```bash
+python -m scripts.ingest_document <file_id> path/to/test-lecture.pdf
+```
+
+A successful import stores text and original page or slide numbers in
+`document_chunks` and marks the file as `ready`. Reimporting the same document
+with the same settings keeps the existing rows. If parsing or writing fails,
+the previous saved chunks and status are preserved.
+
+### Index Chunks for Similarity Search
+
+Use a PostgreSQL server with pgvector installed, such as the Compose service. Apply
+the migrations, set `OPENAI_API_KEY` in your local environment, then run:
+
+```bash
+python -m scripts.index_document <file_id>
+```
+
+The command sends chunk text to OpenAI's `text-embedding-3-small` model and
+stores its 1536-dimensional vectors. Use a synthetic test file or material
+approved for this provider. Re-running the command skips existing embeddings.
+Retrieval checks enrollment and requires file IDs from the application's
+authorization layer. The service uses exact cosine search within that scope.
+
+### Generate a Review for an Indexed Test File
+
+On a local test database, use an enrolled demo user and an indexed file that you
+have approved for OpenAI processing:
+
+```bash
+python -m scripts.generate_review <user_id> <course_id> <file_id> "How do loops work?"
+```
+
+The command prints the saved `study_contents.id`. The stored JSON includes the
+summary and citations with the retrieved chunk ID, file ID, and source page.
+Application callers can read it with `app.ai.review.get_review` using a trusted
+user identity and current file authorization. The command is for trusted local
+operators. An application endpoint needs authenticated identity and server-side
+file authorization before calling this service.
+
+Pass `--type preview` for a pre-class guide or `--type quiz` for a multiple-choice
+quiz. Application callers can use `get_quiz_questions` to show prompts and
+choices without answer keys, then call `submit_quiz` with one zero-based choice
+index per question. The service calculates and saves the score in
+`quiz_attempts` within the caller's transaction.
+
+## 11. Troubleshooting
 
 | Problem | Suggested fix |
 | --- | --- |
@@ -186,7 +237,7 @@ Supported input types are `.pdf` (with extractable text), `.pptx`, `.txt`, and `
 | PowerShell blocks activation | Use the session-scoped command above, or run the environment's Python directly |
 | No extracted PDF text | Confirm that the PDF contains a text layer; OCR is not implemented |
 
-## 11. Stop Local Services
+## 12. Stop Local Services
 
 Stop Uvicorn with `Ctrl+C`, then stop the database container:
 
@@ -196,7 +247,7 @@ docker compose down
 
 This normally preserves the PostgreSQL volume. **Avoid `docker compose down -v` unless you intentionally want to delete the database volume and all its data.**
 
-## 12. Where to Contribute Next
+## 13. Where to Contribute Next
 
 - **Database and AI:** `app/db/`, `app/ai/`, `migrations/`
 - **Canvas integration:** planned `app/canvas/`, using normalized types in `app/schemas/canvas.py`

@@ -8,4 +8,4 @@ PyMuPDF>=1.24,<2
 python-pptx>=1.0,<2
 pytest>=8,<10
 httpx>=0.27,<1
-# Next sprint: openai and pgvector Python clients once model choice is finalized.
+pgvector>=0.4,<1
