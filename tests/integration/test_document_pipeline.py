@@ -177,7 +177,7 @@ def test_generated_content_and_quiz_attempts(sessions, document):
         assert (saved_attempt.user_id, saved_attempt.score, saved_attempt.max_score) == (user_id, 1, 1)
 
 
-def test_review_api_enforces_access_and_rolls_back_provider_failure(sessions, document, monkeypatch):
+def test_study_content_api_enforces_access_and_persists_attempts(sessions, document, monkeypatch):
     owner_id, course_id, file_id, path = document
     ingest_document.ingest_document(file_id, path)
     with sessions.begin() as db:
@@ -207,8 +207,22 @@ def test_review_api_enforces_access_and_rolls_back_provider_failure(sessions, do
         assert request.url.path == "/v1/responses"
         if provider_failure:
             return httpx.Response(503, json={"error": "Provider unavailable"})
-        sources = json.loads(json.loads(request.content)["input"])["sources"]
-        draft = {"title": "Loops", "summary": "Loops repeat actions.", "chunk_ids": [sources[0]["chunk_id"]]}
+        payload = json.loads(request.content)
+        sources = json.loads(payload["input"])["sources"]
+        content_type = payload["text"]["format"]["name"]
+        fields = {
+            "courseflow_review": {"summary": "Loops repeat actions."},
+            "courseflow_preview": {
+                "overview": "Loops repeat actions.",
+                "learning_objectives": ["Trace a loop"],
+                "preparation_questions": ["What changes on each iteration?"],
+            },
+            "courseflow_quiz": {"questions": [
+                {"prompt": "What do loops do?", "choices": ["Stop", "Repeat", "Sort", "Delete"], "correct_choice": 1},
+                {"prompt": "Does a loop always run?", "choices": ["Yes", "Twice", "No", "Four times"], "correct_choice": 2},
+            ]},
+        }
+        draft = {"title": "Loops", "chunk_ids": [sources[0]["chunk_id"]], **fields[content_type]}
         return httpx.Response(200, json={"status": "completed", "output": [
             {"type": "message", "content": [{"type": "output_text", "text": json.dumps(draft)}]},
         ]})
@@ -253,7 +267,41 @@ def test_review_api_enforces_access_and_rolls_back_provider_failure(sessions, do
 
             provider_failure = True
             assert client.post(base, json=payload).status_code == 502
+            provider_failure = False
+
+            created = client.post(base, json={**payload, "content_type": "preview"})
+            assert created.status_code == 201
+            preview = created.json()
+            assert preview["learning_objectives"] == ["Trace a loop"]
+            assert client.get(f"{base}/{preview['id']}").json() == preview
+
+            created = client.post(base, json={**payload, "content_type": "quiz"})
+            assert created.status_code == 201
+            quiz = created.json()
+            assert quiz["content_type"] == "quiz"
+            assert all(set(question) == {"prompt", "choices"} for question in quiz["questions"])
+            quiz_url = f"{base}/{quiz['id']}"
+            assert client.get(quiz_url).json() == quiz
+
+            attempts_url = f"{quiz_url}/attempts"
+            assert client.post(attempts_url, json={"answers": [1]}).status_code == 422
+            assert client.post(attempts_url, json={"answers": [1, True]}).status_code == 422
+            assert client.post(f"{review_url}/attempts", json={"answers": [1, 0]}).status_code == 404
+
+            current_user_id = classmate_id
+            assert client.post(attempts_url, json={"answers": [1, 0]}).status_code == 404
+            current_user_id = owner_id
+            file_grants[owner_id].clear()
+            assert client.post(attempts_url, json={"answers": [1, 0]}).status_code == 404
+            file_grants[owner_id].add(file_id)
+
+            scored = client.post(attempts_url, json={"answers": [1, 0]})
+            assert scored.status_code == 201
+            attempt = scored.json()
+            assert attempt == {"id": attempt["id"], "study_content_id": quiz["id"], "score": 1, "max_score": 2}
 
     with sessions() as db:
         saved = db.scalars(select(StudyContent.id).where(StudyContent.user_id == owner_id)).all()
-        assert saved == [review["id"]]
+        assert set(saved) == {review["id"], preview["id"], quiz["id"]}
+        attempts = db.scalars(select(QuizAttempt).where(QuizAttempt.user_id == owner_id)).all()
+        assert [(item.id, item.score, item.max_score) for item in attempts] == [(attempt["id"], 1, 2)]

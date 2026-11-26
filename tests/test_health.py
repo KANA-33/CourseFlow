@@ -14,3 +14,4 @@ def test_review_endpoints_require_authentication():
         response = client.post(path, json={"file_id": 1, "topic": "Loops"}, headers={"X-User-ID": "1"})
         assert response.status_code == 401
         assert client.get(f"{path}/1", headers={"X-User-ID": "1"}).status_code == 401
+        assert client.post(f"{path}/1/attempts", json={"answers": [0]}).status_code == 401

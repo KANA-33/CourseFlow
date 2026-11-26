@@ -1,4 +1,4 @@
-"""Generate and read reviews using a verified identity and file scope."""
+"""Expose study content and quiz scoring within a verified file scope."""
 
 from collections.abc import Iterator
 from typing import Annotated, Literal
@@ -9,11 +9,11 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy.orm import Session
 
 from app.ai.embeddings import embed_texts
-from app.ai.review import ReviewSourceUnavailable, create_review, get_review
+from app.ai.review import ContentType, ReviewSourceUnavailable, create_review, get_review, submit_quiz
 from app.ai.review_provider import generate_review
 from app.api.access import get_authenticated_user_id, get_authorized_file_ids
 from app.core.config import get_settings
-from app.db.models import StudyContent
+from app.db.models import QuizAttempt, StudyContent
 from app.db.session import get_db
 
 router = APIRouter(prefix="/api/v1/courses/{course_id}/study-content", tags=["study content"])
@@ -24,39 +24,96 @@ AuthorizedFiles = Annotated[frozenset[int], Depends(get_authorized_file_ids)]
 Database = Annotated[Session, Depends(get_db)]
 
 
-class ReviewRequest(BaseModel):
+class StudyContentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     file_id: int = Field(gt=0)
     topic: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
-    content_type: Literal["review"] = "review"
+    content_type: ContentType = "review"
 
 
-class ReviewCitation(BaseModel):
+class StudyCitation(BaseModel):
     chunk_id: int
     file_id: int
     source_page: int | None
 
 
-class ReviewResponse(BaseModel):
+class StudyContentResponseBase(BaseModel):
     id: int
     course_id: int
     file_id: int
-    content_type: Literal["review"] = "review"
     title: str
-    summary: str
-    citations: list[ReviewCitation]
+    citations: list[StudyCitation]
 
-    @classmethod
-    def from_record(cls, review: StudyContent) -> "ReviewResponse":
-        return cls(
-            id=review.id,
-            course_id=review.course_id,
-            file_id=review.source_file_id,
-            title=review.title,
-            summary=review.content_json["summary"],
-            citations=review.content_json["citations"],
+
+class ReviewResponse(StudyContentResponseBase):
+    content_type: Literal["review"] = "review"
+    summary: str
+
+
+class PreviewResponse(StudyContentResponseBase):
+    content_type: Literal["preview"] = "preview"
+    overview: str
+    learning_objectives: list[str]
+    preparation_questions: list[str]
+
+
+class QuizQuestionResponse(BaseModel):
+    prompt: str
+    choices: list[str]
+
+
+class QuizResponse(StudyContentResponseBase):
+    content_type: Literal["quiz"] = "quiz"
+    questions: list[QuizQuestionResponse]
+
+
+StudyContentResponse = Annotated[
+    ReviewResponse | PreviewResponse | QuizResponse,
+    Field(discriminator="content_type"),
+]
+
+
+def content_response(record: StudyContent) -> StudyContentResponse:
+    payload = record.content_json
+    common = {
+        "id": record.id,
+        "course_id": record.course_id,
+        "file_id": record.source_file_id,
+        "title": record.title,
+        "citations": payload["citations"],
+    }
+    if record.content_type == "review":
+        return ReviewResponse(**common, summary=payload["summary"])
+    if record.content_type == "preview":
+        return PreviewResponse(
+            **common,
+            overview=payload["overview"],
+            learning_objectives=payload["learning_objectives"],
+            preparation_questions=payload["preparation_questions"],
         )
+    return QuizResponse(
+        **common,
+        questions=[
+            QuizQuestionResponse(prompt=question["prompt"], choices=question["choices"])
+            for question in payload["questions"]
+        ],
+    )
+
+
+class QuizAttemptRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    answers: list[Annotated[int, Field(ge=0, le=3)]] = Field(min_length=1, max_length=5)
+
+
+class QuizAttemptResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    study_content_id: int
+    score: float
+    max_score: float
 
 
 def get_openai_client() -> Iterator[httpx.Client | None]:
@@ -73,26 +130,26 @@ def get_openai_client() -> Iterator[httpx.Client | None]:
         yield client
 
 
-@router.post("", response_model=ReviewResponse, status_code=201)
-def generate_study_review(
+@router.post("", response_model=StudyContentResponse, status_code=201)
+def generate_study_content(
     course_id: PositivePathId,
-    request: ReviewRequest,
+    request: StudyContentRequest,
     user_id: AuthenticatedUser,
     authorized_files: AuthorizedFiles,
     db: Database,
     client: Annotated[httpx.Client | None, Depends(get_openai_client)],
-) -> ReviewResponse:
+) -> StudyContentResponse:
     def require_client() -> httpx.Client:
         if client is None:
-            raise HTTPException(status_code=503, detail="Review generation unavailable")
+            raise HTTPException(status_code=503, detail="Study content generation unavailable")
         return client
 
     if request.file_id not in authorized_files:
-        raise HTTPException(status_code=404, detail="Review source unavailable")
+        raise HTTPException(status_code=404, detail="Study content source unavailable")
 
     try:
         with db.begin():
-            review = create_review(
+            content = create_review(
                 db,
                 user_id=user_id,
                 course_id=course_id,
@@ -100,31 +157,62 @@ def generate_study_review(
                 authorized_file_ids=authorized_files,
                 topic=request.topic,
                 embed=lambda texts: embed_texts(require_client(), texts),
-                generate=lambda topic, sources: generate_review(require_client(), topic, sources),
+                generate=lambda topic, sources: generate_review(
+                    require_client(), topic, sources, content_type=request.content_type,
+                ),
+                content_type=request.content_type,
             )
-            response = ReviewResponse.from_record(review)
+            response = content_response(content)
     except ReviewSourceUnavailable:
-        raise HTTPException(status_code=404, detail="Review source unavailable") from None
+        raise HTTPException(status_code=404, detail="Study content source unavailable") from None
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
-        raise HTTPException(status_code=502, detail="Review generation failed") from None
+        raise HTTPException(status_code=502, detail="Study content generation failed") from None
     return response
 
 
-@router.get("/{content_id}", response_model=ReviewResponse)
-def read_study_review(
+@router.get("/{content_id}", response_model=StudyContentResponse)
+def read_study_content(
     course_id: PositivePathId,
     content_id: PositivePathId,
     user_id: AuthenticatedUser,
     authorized_files: AuthorizedFiles,
     db: Database,
-) -> ReviewResponse:
-    review = get_review(
+) -> StudyContentResponse:
+    content = get_review(
         db,
         review_id=content_id,
         user_id=user_id,
         course_id=course_id,
         authorized_file_ids=authorized_files,
+        content_type=None,
     )
-    if review is None:
-        raise HTTPException(status_code=404, detail="Review unavailable")
-    return ReviewResponse.from_record(review)
+    if content is None:
+        raise HTTPException(status_code=404, detail="Study content unavailable")
+    return content_response(content)
+
+
+@router.post("/{content_id}/attempts", response_model=QuizAttemptResponse, status_code=201)
+def create_quiz_attempt(
+    course_id: PositivePathId,
+    content_id: PositivePathId,
+    request: QuizAttemptRequest,
+    user_id: AuthenticatedUser,
+    authorized_files: AuthorizedFiles,
+    db: Database,
+) -> QuizAttemptResponse:
+    try:
+        with db.begin():
+            attempt: QuizAttempt = submit_quiz(
+                db,
+                quiz_id=content_id,
+                user_id=user_id,
+                course_id=course_id,
+                authorized_file_ids=authorized_files,
+                answers=request.answers,
+            )
+            response = QuizAttemptResponse.model_validate(attempt)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Quiz unavailable") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return response
