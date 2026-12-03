@@ -14,6 +14,10 @@ __pycache__/
 .coverage
 htmlcov/
 
+# Frontend dependencies and Expo cache
+node_modules/
+.expo/
+
 # IDE / OS
 .idea/
 .vscode/
