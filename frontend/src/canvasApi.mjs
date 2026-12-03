@@ -1,0 +1,52 @@
+export function makeCanvasApi(base = 'http://localhost:8000', fetcher = fetch) {
+  async function request(path, options = {}) {
+    let response;
+    try {
+      response = await fetcher(`${base}${path}`, {
+      ...options, credentials: 'include', cache: 'no-store',
+      headers: { 'Content-Type': 'application/json', ...options.headers },
+      });
+    } catch {
+      throw new Error('Cannot reach the API. Check that the backend is running and this web address is allowed.');
+    }
+    if (!response.ok) {
+      const messages = { 401: 'Session expired. Reconnect to Canvas.', 403: 'Access unavailable.',
+        404: 'This item is no longer available.', 503: 'Local backend is not configured.' };
+      const error = new Error(messages[response.status] || `Request failed (${response.status}).`);
+      error.status = response.status;
+      throw error;
+    }
+    return response.status === 204 ? null : response.json();
+  }
+  return {
+    connect: () => request('/api/v1/development/session', { method: 'POST' }),
+    courses: () => request('/api/v1/courses'),
+    profile: () => request('/api/v1/me'),
+    syncStatus: () => request('/api/v1/canvas/sync'),
+    syncCanvas: () => request('/api/v1/canvas/sync', {method:'POST'}),
+    calendar: (courseIds, start, end) => {
+      const params=new URLSearchParams({start,end});
+      courseIds.forEach(id=>params.append('course_ids',String(id)));
+      return request(`/api/v1/calendar?${params}`);
+    },
+    assignments: id => request(`/api/v1/courses/${id}/assignments`),
+    modules: id => request(`/api/v1/courses/${id}/modules`),
+    syllabus: id => request(`/api/v1/courses/${id}/syllabus`),
+    grades: id => request(`/api/v1/courses/${id}/grades`),
+    moduleItems: (course,module) => request(`/api/v1/courses/${course}/modules/${module}/items`),
+    moduleContent: (course,module,item) => request(`/api/v1/courses/${course}/modules/${module}/items/${item}/content`),
+    files: course => request(`/api/v1/courses/${course}/files`),
+    fileContent: (course,file) => request(`/api/v1/courses/${course}/files/${file}/content`),
+    tasks: () => request('/api/v1/tasks?include_done=true'),
+    addTask: task => request('/api/v1/tasks', { method: 'POST', body: JSON.stringify(task) }),
+    updateTask: (id, status) => request(`/api/v1/tasks/${id}`, { method: 'PATCH', body: JSON.stringify({ status }) }),
+  };
+}
+
+export function deadlineOrder(items) {
+  return [...items].sort((a, b) => {
+    const first = a.due_at ? Date.parse(a.due_at) : Infinity;
+    const second = b.due_at ? Date.parse(b.due_at) : Infinity;
+    return first === second ? a.id - b.id : first - second;
+  });
+}

@@ -1,18 +1,19 @@
-import React, { useRef, useState } from 'react';
-import { Image, Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import { SafeAreaProvider, SafeAreaView, initialWindowMetrics } from 'react-native-safe-area-context';
+import React, { useEffect, useRef, useState } from 'react';
+import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import Feather from '@expo/vector-icons/Feather';
-import { DATA as D } from './data';
-import { courseGrades } from './model.mjs';
-import { syllabusPages } from './courseAssets';
+import { gradeView, submissionLabel } from './grades.mjs';
+import { makeCanvasApi } from './canvasApi.mjs';
+
+const localHost=typeof window!=='undefined'&&['localhost','127.0.0.1'].includes(window.location?.hostname)?window.location.hostname:'localhost';
+const api=makeCanvasApi(process.env.EXPO_PUBLIC_API_URL || `http://${localHost}:8000`);
 
 const green = '#315F48', ink = '#253C31', muted = '#7C8677', line = '#E5E9DF';
-const fmt = n => n === null ? '—' : `${Number(n.toFixed(1))}%`;
+const fmt = n => !Number.isFinite(n) ? '—' : `${Number(n.toFixed(2))}%`;
 const date = d => new Date(d + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 const Icon = ({ name, size = 17, color = green }) => <Feather name={name} size={size} color={color} />;
 const done = e => ['graded', 'submitted'].includes(e.status);
 
-export default function CourseDetail({ course, onMaterial, section, onSection, focusWeeks, onFocusWeek }) {
+export default function CourseDetail({ data: D, course, onMaterial, section, onSection, focusWeeks, onFocusWeek }) {
   const view = section;
   const focusLayout = useRef({});
   function locateWeek(key, y) {
@@ -23,27 +24,70 @@ export default function CourseDetail({ course, onMaterial, section, onSection, f
     }
   }
   const [expandedWeeks, setExpandedWeeks] = useState(focusWeeks || []);
-  const [scheduleFilter, setScheduleFilter] = useState('upcoming');
-  const [pdfOpen, setPdfOpen] = useState(false);
-  const [zoom, setZoom] = useState(1);
-  const { width, height } = useWindowDimensions();
-  const events = D.schedule.filter(e => e.course === course.id);
-  const grades = courseGrades(course.grading, events);
+  const [scheduleFilter, setScheduleFilter] = useState('all');
+  const [gradeData,setGradeData]=useState(null),[gradeError,setGradeError]=useState(''),[gradeLoading,setGradeLoading]=useState(false),[gradeRefresh,setGradeRefresh]=useState(0);
+  useEffect(()=>{
+    if(view!=='overview'&&view!=='schedule')return;
+    let active=true;
+    setGradeData(null);
+    const load=async()=>{
+      if(active){setGradeLoading(true);setGradeError('');}
+      try{const value=await api.grades(course.id);if(active)setGradeData(value);}
+      catch(error){if(active){setGradeError(error.message);setGradeData(null);}}
+      finally{if(active)setGradeLoading(false);}
+    };
+    load();const timer=setInterval(load,10*60*1000);
+    return()=>{active=false;clearInterval(timer);};
+  },[course.id,view,gradeRefresh]);
+  const [syllabus,setSyllabus]=useState(null),[syllabusError,setSyllabusError]=useState('');
+  const [fileList,setFileList]=useState(null),[fileError,setFileError]=useState('');
+  const [moduleItems,setModuleItems]=useState({}),[contentError,setContentError]=useState(''),[opening,setOpening]=useState(null);
+  const alive=useRef(true);
+  useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
+  useEffect(()=>{
+    let active=true;
+    if(view==='syllabus'){
+      setSyllabusError('');api.syllabus(course.id).then(value=>{if(active)setSyllabus(value);}).catch(error=>{if(active)setSyllabusError(error.message);});
+    }
+    if(view==='materials'){
+      setFileError('');api.files(course.id).then(value=>{if(active)setFileList(value);}).catch(error=>{if(active)setFileError(error.message);});
+    }
+    return()=>{active=false;};
+  },[view,course.id]);
+  async function toggleModule(module){
+    const open=expandedWeeks.includes(module.id);
+    setExpandedWeeks(current=>open?current.filter(id=>id!==module.id):[...current,module.id]);
+    if(open || moduleItems[module.id]?.loading || moduleItems[module.id]?.items)return;
+    setModuleItems(current=>({...current,[module.id]:{loading:true}}));
+    try{const items=await api.moduleItems(course.id,module.id);if(alive.current)setModuleItems(current=>({...current,[module.id]:{items}}));}
+    catch(error){if(alive.current)setModuleItems(current=>({...current,[module.id]:{error:error.message}}));}
+  }
+  async function openContent(module,item){
+    if(opening!==null || item.locked)return;
+    setOpening(`${module?.id || 'file'}:${item.id}`);setContentError('');
+    try{
+      const content=module?await api.moduleContent(course.id,module.id,item.id):await api.fileContent(course.id,item.id);
+      if(alive.current)onMaterial({...content,source:'canvas'});
+    }catch(error){if(alive.current)setContentError(error.message);}
+    finally{if(alive.current)setOpening(null);}
+  }
+  const grades = gradeView(gradeData,D.schedule.filter(e => e.course === course.id));
+  const events = grades.schedule;
   const weeks = D.weeks.filter(w => w.course === course.id).sort((a, b) => a.number - b.number);
-  const schedule = events.filter(e => scheduleFilter === 'all' || (scheduleFilter === 'done' ? done(e) : !done(e)))
-    .sort((a, b) => scheduleFilter === 'done' ? b.due.localeCompare(a.due) : a.due.localeCompare(b.due));
-  const page = syllabusPages[course.id];
-  const ratio = 612 / 792;
-  const docWidth = Math.max(240, Math.min(width, 900) - 28) * zoom;
-  const statusText = e => ({ graded: 'Graded', submitted: 'Submitted', upcoming: 'Not completed', missing: 'Missing' })[e.status];
+  const schedule = events.filter(e => scheduleFilter === 'all' || (e.dueAt && (scheduleFilter === 'done' ? Date.parse(e.dueAt) < Date.now() : Date.parse(e.dueAt) >= Date.now())))
+    .sort((a,b)=>(a.dueAt?Date.parse(a.dueAt):Infinity)-(b.dueAt?Date.parse(b.dueAt):Infinity));
+  const statusText = submissionLabel;
 
   return <>
     {view === 'overview' && <>
     <View style={s.gradeCard}>
-      <View style={s.gradeHeader}><View><Text style={s.label}>Current total</Text><Text style={s.hint}>Graded work only</Text></View><Text style={s.total}>{fmt(grades.total)}</Text></View>
-      <View style={s.tableHeader}><Text style={[s.columnLabel, { flex: 1.6 }]}>Category</Text><Text style={[s.columnLabel, { flex: .7, textAlign: 'right' }]}>Weight</Text><Text style={[s.columnLabel, { flex: 1, textAlign: 'right' }]}>Score</Text></View>
+      <View style={s.gradeHeader}><View><Text style={s.label}>Current total</Text><Text style={s.hint}>{gradeLoading?'Loading Canvas grades…':gradeError?'Grades unavailable':gradeData?.hidden?'Total hidden in Canvas':grades.total===null?'No current total posted':'Current score from Canvas'}{gradeData?.current_grade?` · ${gradeData.current_grade}`:''}</Text></View><Text style={s.total}>{fmt(grades.total)}</Text></View>
+      <Pressable accessibilityRole="button" accessibilityLabel="Refresh Canvas grades" disabled={gradeLoading} style={{padding:12}} onPress={()=>setGradeRefresh(n=>n+1)}><Text style={s.value}>{gradeLoading?'Loading…':'Refresh grades'}</Text></Pressable>
+      {!!gradeError&&<Text accessibilityRole="alert" style={s.empty}>{gradeError}</Text>}
+      {gradeData&&<Text style={[s.hint,{paddingHorizontal:17}]}>Updated {new Date(gradeData.fetched_at).toLocaleTimeString()}. Category points summarize visible graded work; Canvas total includes its grading rules.</Text>}
+      <View style={s.tableHeader}><Text style={[s.columnLabel, { flex: 1.6 }]}>Category</Text><Text style={[s.columnLabel, { flex: .7, textAlign: 'right' }]}>{gradeData?.weighted?'Weight':'Weighting'}</Text><Text style={[s.columnLabel, { flex: 1, textAlign: 'right' }]}>Graded points</Text></View>
       {grades.categories.map((g, index) => <View key={g.id} style={[s.gradeRow, index === grades.categories.length - 1 && { borderBottomWidth: 0 }]}>
-        <Text style={[s.category, { flex: 1.6 }]}>{g.name}</Text><Text style={[s.value, { flex: .7, textAlign: 'right' }]}>{g.weight}%</Text>
+        <Text style={[s.category, { flex: 1.6 }]}>{g.name}</Text><Text style={[s.value, { flex: .7, textAlign: 'right' }]}>{gradeData?.weighted&&g.weight!==null?`${g.weight}%`:'Points'}</Text>
         <View style={{ flex: 1, alignItems: 'flex-end' }}><Text style={s.value}>{fmt(g.percent)}</Text><Text style={s.hint}>{g.possible ? `${g.earned}/${g.possible} pts` : 'Not graded'}</Text></View>
       </View>)}
     </View>
@@ -57,66 +101,58 @@ export default function CourseDetail({ course, onMaterial, section, onSection, f
     </>}
     {view !== 'overview' && <Text accessibilityRole="header" style={s.pageTitle}>{{syllabus: 'Syllabus', materials: 'Materials', schedule: 'Schedule'}[view]}</Text>}
 
-    {view === 'syllabus' && (course.syllabus && page ? <View style={s.pdfCard}>
-      <View style={s.pdfHeader}><Icon name="file-text" /><Text style={[s.filename, { flex: 1 }]}>{course.syllabus.name}</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel="Expand syllabus PDF" style={s.iconButton} onPress={() => { setZoom(1); setPdfOpen(true); }}><Icon name="maximize-2" /></Pressable>
-      </View>
-      <Pressable accessibilityRole="button" accessibilityLabel="View syllabus PDF full screen" onPress={() => { setZoom(1); setPdfOpen(true); }}>
-        <Image source={page} accessibilityLabel={`${course.code} syllabus PDF, page 1`} style={{ width: '100%', aspectRatio: ratio }} resizeMode="contain" />
-      </Pressable><Text style={s.pageLabel}>PDF · 1 page · Sample</Text>
-    </View> : <View style={s.card}><Text style={s.empty}>No syllabus available.</Text></View>)}
+    {view === 'syllabus' && <>
+      {syllabusError?<Text accessibilityRole="alert" style={s.empty}>{syllabusError}</Text>:!syllabus?<Text style={s.empty}>Loading syllabus…</Text>:<View style={s.card}>
+        <Text selectable style={[s.materialTitle,{padding:18}]}>{syllabus.text || 'No syllabus text posted in Canvas.'}</Text>
+        {syllabus.links.map((link,index)=><Pressable accessibilityRole="link" accessibilityLabel={link.title} key={index} style={s.materialRow} onPress={()=>Linking.openURL(link.url).catch(()=>setSyllabusError('Could not open this resource.'))}>
+          <Icon name="external-link"/><Text style={[s.materialTitle,{flex:1}]}>{link.title}</Text></Pressable>)}
+      </View>}
+    </>}
 
-    {view === 'materials' && <View style={s.weeks} onLayout={e => { if (focusWeeks?.length) locateWeek('list', e.nativeEvent.layout.y); }}>{weeks.map(week => {
-      const open = expandedWeeks.includes(week.id);
-      const files = D.materials.filter(m => m.week === week.id).sort((a, b) => a.date.localeCompare(b.date));
-      return <View style={s.card} key={week.id} onLayout={e => { if (week.id === focusWeeks?.[0]) locateWeek('week', e.nativeEvent.layout.y); }}>
-        <Pressable accessibilityRole="button" accessibilityLabel={`Week ${week.number}`} accessibilityState={{ expanded: open }}
-          onPress={() => setExpandedWeeks(ws => open ? ws.filter(id => id !== week.id) : [...ws, week.id])}
+    {view === 'materials' && <View style={s.weeks}>{D.modules.filter(m=>m.course===course.id).map(module => {
+      const open = expandedWeeks.includes(module.id);
+      return <View style={s.card} key={module.id}>
+        <Pressable accessibilityRole="button" accessibilityLabel={module.name} accessibilityState={{ expanded: open }}
+          onPress={() => toggleModule(module)}
           style={({ pressed }) => [s.weekHeader, pressed && s.pressed]}>
-          <View style={{ flex: 1 }}><Text style={s.weekTitle}>Week {week.number}</Text><Text style={s.weekDates}>{date(week.start)} – {date(week.end)}</Text></View>
+          <View style={{ flex: 1 }}><Text style={s.weekTitle}>{module.name}</Text><Text style={s.weekDates}>Canvas module</Text></View>
           <Icon name={open ? 'chevron-up' : 'chevron-down'} color={muted} />
         </Pressable>
-        {open && (files.length ? files.map(file => <Pressable accessibilityRole="button" accessibilityLabel={`Open ${file.title}`} key={file.id}
-          onPress={() => onMaterial(file)} style={({ pressed }) => [s.materialRow, pressed && s.pressed]}>
-          <Icon name={file.kind === 'Slides' ? 'monitor' : 'file-text'} color="#8A997C" />
-          <View style={{ flex: 1 }}><Text style={s.materialTitle}>{file.title}</Text><Text style={s.hint}>{file.kind} · {date(file.date)}</Text></View><Icon name="chevron-right" size={15} color={muted} />
-        </Pressable>) : <Text style={s.empty}>No materials posted.</Text>)}
+        {open && (moduleItems[module.id]?.error?<Text accessibilityRole="alert" style={s.empty}>{moduleItems[module.id].error}</Text>:
+          !moduleItems[module.id]?.items?<Text style={s.empty}>Loading module items…</Text>:
+          moduleItems[module.id].items.length?moduleItems[module.id].items.map(item=>item.kind==='SubHeader'?<Text key={item.id} style={[s.weekTitle,{padding:16}]}>{item.title}</Text>:
+          <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={`Open ${item.title}`} disabled={item.locked || opening!==null} style={s.materialRow} onPress={()=>openContent(module,item)}>
+            <Icon name={item.locked?'lock':item.kind==='File'?'file-text':item.kind==='Page'?'book-open':'external-link'}/>
+            <View style={{flex:1}}><Text style={s.materialTitle}>{item.title}</Text><Text style={s.hint}>{item.locked?'Locked in Canvas':item.kind}</Text></View><Icon name="chevron-right" size={15}/>
+          </Pressable>):<Text style={s.empty}>No published items in this module.</Text>)}
       </View>;
-    })}</View>}
+    })}
+      {!!contentError&&<Text accessibilityRole="alert" style={s.empty}>{contentError}</Text>}
+      {opening!==null&&<Text style={s.empty}>Opening course content…</Text>}
+      {fileError?<Text accessibilityRole="alert" style={s.empty}>{fileError}</Text>:!fileList?<Text style={s.empty}>Loading course files…</Text>:
+        fileList.available?fileList.files.map(file=><Pressable key={`file-${file.id}`} accessibilityRole="button" accessibilityLabel={`Open ${file.title}`} disabled={opening!==null} style={[s.card,s.materialRow]} onPress={()=>openContent(null,file)}>
+          <Icon name="file-text"/><Text style={[s.materialTitle,{flex:1}]}>{file.title}</Text><Icon name="chevron-right" size={15}/>
+        </Pressable>):<Text style={s.empty}>Canvas restricts the file list. Accessible module items remain available above.</Text>}
+      {fileList?.available&&!fileList.files.length&&!D.modules.some(m=>m.course===course.id)&&<Text style={s.empty}>No published materials available.</Text>}
+    </View>}
 
     {view === 'schedule' && <>
-      <View style={s.filterRow}>{[['upcoming', 'To do'], ['done', 'Done'], ['all', 'All']].map(([id, title]) =>
+      {gradeLoading&&<Text style={s.empty}>Loading Canvas scores…</Text>}
+      {!!gradeError&&<Text accessibilityRole="alert" style={s.empty}>{gradeError}</Text>}
+      <View style={s.filterRow}>{[['upcoming', 'Upcoming'], ['done', 'Past'], ['all', 'All']].map(([id, title]) =>
         <Pressable accessibilityRole="button" accessibilityLabel={`Schedule ${title}`} accessibilityState={{ selected: scheduleFilter === id }} key={id}
           style={[s.filter, scheduleFilter === id && s.filterActive]} onPress={() => setScheduleFilter(id)}><Text style={s.filterText}>{title}</Text></Pressable>)}</View>
-      <View style={s.card}>{schedule.length ? schedule.map(event => <View key={event.id} style={s.scheduleRow}>
+      <View style={s.card}>{course.assignments_available===false?<Text style={s.empty}>Assignment access unavailable in Canvas.</Text>:schedule.length ? schedule.map(event => <View key={event.id} style={s.scheduleRow}>
         <Icon name={done(event) ? 'check-circle' : event.status === 'missing' ? 'alert-circle' : 'circle'} color={event.status === 'missing' ? '#B88265' : done(event) ? green : '#A5AE9A'} size={18} />
         <View style={{ flex: 1 }}><Text style={s.materialTitle}>{event.title}</Text><View style={s.eventMeta}>
-          <Text style={s.eventType}>{course.grading.find(g => g.id === event.category)?.name}</Text><Text style={s.hint}>{date(event.due)}</Text>
+          <Text style={s.eventType}>Assignment</Text><Text style={s.hint}>{event.due?`${date(event.due)} ${event.dueTime || ''}`:'No due date'}</Text>
         </View><Text style={[s.hint, event.status === 'missing' && { color: '#B88265' }]}>{statusText(event)}</Text></View>
         <View style={{ alignItems: 'flex-end' }}><Text style={s.score}>{event.score === null ? '—' : `${event.score}/${event.possible}`}</Text>
-          {event.score === null && <Text style={s.hint}>{done(event) ? 'Not graded' : `${event.possible} pts`}</Text>}
+          {event.score === null && <Text style={s.hint}>{event.possible==null?'Points not provided':`${event.possible} pts`}</Text>}
         </View>
       </View>) : <Text style={s.empty}>No items here.</Text>}</View>
     </>}
 
-    <Modal visible={pdfOpen} animationType="slide" presentationStyle="fullScreen" onRequestClose={() => setPdfOpen(false)}>
-      {/* Native modals need their own provider to measure the status bar / Dynamic Island. */}
-      <SafeAreaProvider initialMetrics={initialWindowMetrics}>
-      <SafeAreaView style={s.pdfScreen} edges={['top', 'bottom', 'left', 'right']}>
-        <View style={s.viewerHeader}><Pressable accessibilityRole="button" accessibilityLabel="Close syllabus PDF" hitSlop={8} onPress={() => setPdfOpen(false)} style={s.viewerClose}><Icon name="x" size={21} /></Pressable>
-          <Text style={[s.filename, { flex: 1 }]}>{course.code} · Syllabus</Text>
-          <Pressable accessibilityRole="button" accessibilityLabel="Zoom out PDF" disabled={zoom === 1} onPress={() => setZoom(z => Math.max(1, z - .5))} style={s.iconButton}><Icon name="minus" /></Pressable>
-          <Pressable accessibilityRole="button" accessibilityLabel="Zoom in PDF" disabled={zoom === 3} onPress={() => setZoom(z => Math.min(3, z + .5))} style={s.iconButton}><Icon name="plus" /></Pressable>
-        </View>
-        <ScrollView horizontal contentContainerStyle={{ minWidth: width, justifyContent: 'center' }}>
-          <ScrollView style={{ width: docWidth, height: Math.max(200, height - 150) }} contentContainerStyle={{ paddingVertical: 12 }}>
-            {page && <Image source={page} accessibilityLabel={`${course.code} syllabus PDF page`} style={{ width: docWidth, height: docWidth / ratio }} resizeMode="contain" />}
-          </ScrollView>
-        </ScrollView>
-        <Text style={s.viewerFooter}>1 / 1 · {Math.round(zoom * 100)}%</Text>
-      </SafeAreaView>
-      </SafeAreaProvider>
-    </Modal>
   </>;
 }
 

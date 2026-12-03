@@ -75,6 +75,24 @@ def test_sync_failure_writes_nothing(db):
     assert db.scalar(select(User)) is None
 
 
+@pytest.mark.parametrize('skip_files', [False, True])
+def test_files_403_requires_explicit_opt_in(db, skip_files):
+    original = transport()
+    def handle(request):
+        if request.url.path.endswith('/files'):
+            return httpx.Response(403)
+        return original.handle_request(request)
+    with CanvasClient('https://canvas.example', 'secret', httpx.MockTransport(handle)) as client:
+        if skip_files:
+            result = synchronize(db, client, skip_unavailable_files=True)
+            assert result['unavailable_file_lists'] == 1
+            assert db.scalar(select(Assignment)) is not None
+        else:
+            with pytest.raises(httpx.HTTPStatusError):
+                synchronize(db, client)
+            assert db.scalar(select(User)) is None
+
+
 def test_pagination_and_token_origin():
     calls = []
     def handle(request):
@@ -130,10 +148,13 @@ def api(db, monkeypatch):
 
 
 def test_course_access_and_task_ownership(api):
+    assert api.get('/api/v1/me').json() == {'id':1,'display_name':'One'}
     assert [item["id"] for item in api.get("/api/v1/courses").json()] == [1]
     assert api.get("/api/v1/courses/2/assignments").status_code == 404
     assert api.patch("/api/v1/tasks/99", json={"status": "done"}).status_code == 404
     assert api.post("/api/v1/tasks", json={"course_id": 2, "title": "No"}).status_code == 404
+    assert api.get('/api/v1/calendar',params={'course_ids':2,'start':'2026-12-01T00:00:00Z','end':'2026-12-07T00:00:00Z'}).status_code==404
+    assert api.get('/api/v1/calendar',params={'course_ids':1,'start':'2026-12-01T00:00:00','end':'2026-12-07T00:00:00'}).status_code==422
 
 
 def test_tasks_priority_and_completion(api):
@@ -154,3 +175,17 @@ def test_auth_and_validation(api, monkeypatch):
     monkeypatch.setenv("APP_ENV", "production")
     get_settings.cache_clear()
     assert api.get("/api/v1/courses").status_code == 503
+
+
+def test_cookie_identity_still_enforces_course_scope(api, monkeypatch):
+    import time
+    from app.api.local_session import COOKIE, signature
+    monkeypatch.setenv('LOCAL_BROWSER_SESSION', 'true')
+    get_settings.cache_clear()
+    payload = f"1.{int(time.time()) + 60}"
+    api.headers.pop('Authorization')
+    api.cookies.set(COOKIE, payload + '.' + signature(payload, 'x' * 40))
+    assert api.get('/api/v1/courses').status_code == 200
+    assert api.get('/api/v1/courses/2/assignments').status_code == 404
+    api.cookies.set(COOKIE, '1.1.invalid')
+    assert api.get('/api/v1/courses').status_code == 401
