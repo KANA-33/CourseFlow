@@ -13,6 +13,7 @@ from app.core.config import get_settings
 from app.db.models import Assignment, Course, Enrollment, Module, StudyTask, User
 from app.db.session import get_db
 from app.api.local_session import COOKIE, valid_session
+from app.api.mobile_session import valid_mobile_session, lan_client
 from app.canvas.visibility import resource_available, resource_ids, snapshot_for, visible_courses
 
 router = APIRouter(prefix="/api/v1", tags=["coursework"])
@@ -27,6 +28,10 @@ def development_user(request: Request, credentials: Annotated[HTTPAuthorizationC
     if credentials is None and valid_session(request.cookies.get(COOKIE), settings):
         if request.method not in ('GET','HEAD','OPTIONS') and request.headers.get('origin') not in settings.cors_origins:
             raise HTTPException(403,'Browser origin is not allowed')
+        return settings.development_user_id
+    if credentials is not None and valid_mobile_session(credentials.credentials,settings):
+        if request.client is None or not lan_client(request.client.host) or request.headers.get('origin'):
+            raise HTTPException(403,'Mobile session requires a native local-network client')
         return settings.development_user_id
     if credentials is None or not compare_digest(credentials.credentials.encode(), expected.get_secret_value().encode()):
         raise HTTPException(401, "Authentication required", headers={"WWW-Authenticate": "Bearer"})

@@ -49,9 +49,8 @@ def readable_html(body,origin):
     return {'text':text,'links':links}
 
 
-def pdf_preview(client,file):
+def download_file(client,file):
     """Only Canvas-supplied same-origin URLs; credentials never follow CDN redirects."""
-    import pymupdf
     url=safe_link(file.get('url'),client.origin)
     origin=urlsplit(client.origin)
     if not url or urlsplit(url).netloc!=origin.netloc:raise ValueError('Unexpected initial download origin')
@@ -77,7 +76,12 @@ def pdf_preview(client,file):
                     if len(data)>maximum:raise ValueError('Preview size limit')
                 break
         else:raise ValueError('Too many file redirects')
-    with pymupdf.open(stream=bytes(data),filetype='pdf') as pdf:
+    return bytes(data)
+
+
+def pdf_preview(client,file):
+    import pymupdf
+    with pymupdf.open(stream=download_file(client,file),filetype='pdf') as pdf:
         if pdf.is_encrypted or not pdf.page_count:raise ValueError('PDF unavailable')
         page=pdf[0]
         scale=min(1.25,1200/max(page.rect.width,page.rect.height))

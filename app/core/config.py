@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     development_user_id: int | None = None
     cors_origins: list[str] = []
     local_browser_session: bool = False
+    mobile_access_enabled: bool = False
     # Local-only default. Configure DATABASE_URL explicitly in hosted deployments.
     database_url: str = (
         "postgresql+psycopg://courseflow:courseflow_local@localhost:5432/courseflow"

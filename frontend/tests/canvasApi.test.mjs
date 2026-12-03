@@ -33,3 +33,12 @@ test('course content requests stay scoped to their course and module', async () 
   await api.syllabus(1);await api.moduleItems(1,2);await api.moduleContent(1,2,3);await api.files(1);await api.fileContent(1,4);
   assert.deepEqual(calls.map(url=>url.replace('http://localhost:8000','')),['/api/v1/courses/1/syllabus','/api/v1/courses/1/modules/2/items','/api/v1/courses/1/modules/2/items/3/content','/api/v1/courses/1/files','/api/v1/courses/1/files/4/content']);
 });
+
+test('study requests prepare the selected document and submit answers without a client-supplied user',async()=>{
+  const calls=[];
+  const api=makeCanvasApi('http://localhost:8000',async(url,options)=>{calls.push({url,options});return {ok:true,status:200,json:async()=>({})};});
+  await api.studySources(4);await api.prepareStudySource(4,8);await api.generateStudy(4,{file_id:8,topic:'MapReduce',content_type:'quiz'});await api.submitStudyQuiz(4,9,[1,0]);
+  assert.ok(calls[1].url.endsWith('/courses/4/study-sources/8/prepare'));
+  assert.deepEqual(JSON.parse(calls[2].options.body),{file_id:8,topic:'MapReduce',content_type:'quiz'});
+  assert.deepEqual(JSON.parse(calls[3].options.body),{answers:[1,0]});
+});

@@ -7,6 +7,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy.orm import Session
+from sqlalchemy import select
 
 from app.ai.embeddings import embed_texts
 from app.ai.review import ContentType, ReviewSourceUnavailable, create_review, get_review, submit_quiz
@@ -107,6 +108,11 @@ class QuizAttemptRequest(BaseModel):
     answers: list[Annotated[int, Field(ge=0, le=3)]] = Field(min_length=1, max_length=5)
 
 
+class QuizFeedback(BaseModel):
+    correct: bool
+    correct_choice: int
+
+
 class QuizAttemptResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -114,6 +120,7 @@ class QuizAttemptResponse(BaseModel):
     study_content_id: int
     score: float
     max_score: float
+    feedback: list[QuizFeedback] = []
 
 
 def get_openai_client() -> Iterator[httpx.Client | None]:
@@ -125,7 +132,7 @@ def get_openai_client() -> Iterator[httpx.Client | None]:
     with httpx.Client(
         base_url="https://api.openai.com",
         headers={"Authorization": f"Bearer {key.get_secret_value()}"},
-        timeout=30.0,
+        timeout=90.0,
     ) as client:
         yield client
 
@@ -148,7 +155,7 @@ def generate_study_content(
         raise HTTPException(status_code=404, detail="Study content source unavailable")
 
     try:
-        with db.begin():
+        with db.begin_nested():
             content = create_review(
                 db,
                 user_id=user_id,
@@ -163,11 +170,19 @@ def generate_study_content(
                 content_type=request.content_type,
             )
             response = content_response(content)
+        db.commit()
     except ReviewSourceUnavailable:
         raise HTTPException(status_code=404, detail="Study content source unavailable") from None
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         raise HTTPException(status_code=502, detail="Study content generation failed") from None
     return response
+
+
+@router.get('',response_model=list[StudyContentResponse])
+def list_study_content(course_id:PositivePathId,user_id:AuthenticatedUser,authorized_files:AuthorizedFiles,db:Database):
+    records=db.scalars(select(StudyContent).where(StudyContent.course_id==course_id,StudyContent.user_id==user_id,
+        StudyContent.source_file_id.in_(authorized_files)).order_by(StudyContent.id.desc()).limit(30))
+    return [content_response(record) for record in records]
 
 
 @router.get("/{content_id}", response_model=StudyContentResponse)
@@ -201,7 +216,7 @@ def create_quiz_attempt(
     db: Database,
 ) -> QuizAttemptResponse:
     try:
-        with db.begin():
+        with db.begin_nested():
             attempt: QuizAttempt = submit_quiz(
                 db,
                 quiz_id=content_id,
@@ -211,6 +226,10 @@ def create_quiz_attempt(
                 answers=request.answers,
             )
             response = QuizAttemptResponse.model_validate(attempt)
+            quiz=db.get(StudyContent,content_id)
+            response.feedback=[QuizFeedback(correct=answer==question['correct_choice'],correct_choice=question['correct_choice'])
+                for answer,question in zip(request.answers,quiz.content_json['questions'],strict=True)]
+        db.commit()
     except LookupError:
         raise HTTPException(status_code=404, detail="Quiz unavailable") from None
     except ValueError as exc:

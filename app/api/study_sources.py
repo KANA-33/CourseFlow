@@ -1,0 +1,77 @@
+"""Import an authorized Canvas document and index it for the existing AI module."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Annotated
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
+
+from app.api.coursework import DB, Identity
+from app.api.course_content import authorized_canvas, require_unlocked
+from app.api.access import get_authorized_file_ids
+from app.api.study_content import get_openai_client
+from app.canvas.content import download_file
+from app.canvas.study_sources import accessible_files, SUPPORTED
+from app.ai.chunking import chunk_pages
+from app.ai.document_parser import extract_pages
+from app.ai.embeddings import embed_texts
+from app.ai.retrieval import index_document
+from app.db.models import CourseFile, DocumentChunk
+
+router=APIRouter(prefix='/api/v1/courses/{course_id}/study-sources',tags=['study sources'])
+
+
+@router.get('')
+def sources(course_id:int,db:DB,user_id:Identity):
+    with authorized_canvas(db,user_id,course_id) as (client,course):
+        remote=accessible_files(client,course)
+    result=[]
+    for file in remote:
+        row=db.scalar(select(CourseFile).where(CourseFile.course_id==course_id,CourseFile.canvas_file_id==str(file['id'])))
+        if row is None:
+            row=CourseFile(course_id=course_id,canvas_file_id=str(file['id']),filename=file.get('filename') or file['display_name'],parse_status='pending')
+            db.add(row);db.flush()
+        result.append({'id':row.id,'title':file.get('display_name') or row.filename,'status':row.parse_status,
+                       'open_url':f'{client.origin}/courses/{course.canvas_course_id}/files/{int(file["id"])}'})
+    db.commit()
+    return result
+
+
+@router.post('/{file_id}/prepare')
+def prepare(course_id:int,file_id:int,db:DB,user_id:Identity,
+            allowed:Annotated[frozenset[int],Depends(get_authorized_file_ids)],
+            provider:Annotated[httpx.Client | None,Depends(get_openai_client)]):
+    if file_id not in allowed:raise HTTPException(404,'Study source unavailable')
+    if provider is None:raise HTTPException(503,'Configure OPENAI_API_KEY on the backend to generate study content')
+    row=db.get(CourseFile,file_id)
+    try:
+        with authorized_canvas(db,user_id,course_id) as (client,course):
+            file=client.get(client.course_path(course.canvas_course_id,f'files/{int(row.canvas_file_id)}'))
+            require_unlocked(file)
+            suffix=Path(file.get('filename') or row.filename).suffix.lower()
+            if suffix not in SUPPORTED:raise HTTPException(422,'Use a PDF, PPTX, TXT or MD document')
+            data=download_file(client,file)
+        with TemporaryDirectory(prefix='courseflow-study-') as folder:
+            path=Path(folder)/('source'+suffix);path.write_bytes(data)
+            chunks=chunk_pages(extract_pages(path))
+        if not chunks:raise HTTPException(422,'No readable text found. Scanned documents need OCR and are not supported yet')
+        if len(chunks)>1500:raise HTTPException(422,'Document is too long; choose a shorter lecture file')
+        with db.begin_nested():
+            row=db.scalar(select(CourseFile).where(CourseFile.id==file_id).with_for_update())
+            old={c.chunk_index:c for c in db.scalars(select(DocumentChunk).where(DocumentChunk.file_id==file_id))}
+            for chunk in chunks:
+                stored=old.pop(chunk.chunk_index,None)
+                if stored is None:db.add(DocumentChunk(file_id=file_id,chunk_index=chunk.chunk_index,chunk_text=chunk.text,source_page=chunk.source_page))
+                elif (stored.chunk_text,stored.source_page)!=(chunk.text,chunk.source_page):
+                    stored.chunk_text=chunk.text;stored.source_page=chunk.source_page;stored.embedding=None;stored.vector_ref=None
+            for stale in old.values():db.delete(stale)
+            row.parse_status='ready';db.flush()
+            count=index_document(db,file_id,lambda texts:embed_texts(provider,texts))
+        db.commit()
+        return {'id':file_id,'status':'ready','chunks':len(chunks),'new_embeddings':count}
+    except HTTPException:raise
+    except httpx.HTTPError:
+        db.rollback();raise HTTPException(502,'Document indexing failed. Check the provider key, quota and connection') from None
+    except (ValueError,KeyError,TypeError,RuntimeError):
+        db.rollback();raise HTTPException(422,'Could not extract or index this document') from None
