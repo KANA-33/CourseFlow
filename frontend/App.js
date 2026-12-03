@@ -7,7 +7,7 @@ import CourseDetail from './src/CourseDetail';
 import CoursePicker from './src/CoursePicker';
 import StudyWorkspace from './src/StudyWorkspace';
 import { gradeQuiz, visibleTasks } from './src/model.mjs';
-import { api, mobileSession } from './src/api';
+import { api } from './src/api';
 import { buildLiveData, calendarTasks, currentTermCourses, CURRENT_TERM } from './src/liveData.mjs';
 import { createAutoSync } from './src/autoSync.mjs';
 
@@ -49,21 +49,6 @@ function Title({ text, caption, action }) {
 function Workspace() {
   const [D, setData] = useState(() => buildLiveData({}));
   const [connectionError,setConnectionError] = useState('');
-  const [pairingCode, setPairingCode] = useState('');
-  const [pairing, setPairing] = useState(false);
-
-  async function pairMobileDevice() {
-    setPairing(true);
-    try {
-      await mobileSession.pair(pairingCode);
-      setPairingCode('');
-      await reload();
-    } catch (error) {
-      setConnectionError(error.message);
-    } finally {
-      setPairing(false);
-    }
-  }
   const [refreshing,setRefreshing] = useState(true);
   const [pendingTask,setPendingTask] = useState(null);
   const [syncState,setSyncState]=useState(null),[syncing,setSyncing]=useState(false);
@@ -417,12 +402,6 @@ function Workspace() {
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" contentContainerStyle={[s.content, courseOpen && s.courseContent]} showsVerticalScrollIndicator={false}>
         {!!connectionError&&<View accessibilityRole="alert" style={{marginBottom:16}}><Text style={s.caption}>{connectionError}</Text>
-          {mobileSession && <>
-            <TextInput accessibilityLabel="Mobile pairing code" style={s.input}
-              value={pairingCode} onChangeText={setPairingCode} autoCapitalize="none"
-              autoCorrect={false} secureTextEntry maxLength={64} editable={!pairing}/>
-            <Button title="Pair phone" disabled={pairing || !pairingCode.trim()} onPress={pairMobileDevice}/>
-          </>}
           <Button title="Reconnect" onPress={reload}/></View>}
         {!loaded ? <Text style={s.empty}>{refreshing?'Loading Canvas data…':'Canvas data unavailable.'}</Text> : tab === 'todo' ? todo() : tab === 'courses' ? courses() : tab === 'study' ? study() : profile()}
       </ScrollView>

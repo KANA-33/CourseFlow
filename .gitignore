@@ -27,4 +27,3 @@ node_modules/
 *.sqlite3
 storage/
 uploads/
-.env.mobile-pairing-codes/
