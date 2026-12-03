@@ -1,26 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BackHandler, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { AppState, BackHandler, Image, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import Feather from '@expo/vector-icons/Feather';
-import { DATA as D } from './src/data';
 import CourseDetail from './src/CourseDetail';
 import CoursePicker from './src/CoursePicker';
 import { gradeQuiz, visibleTasks } from './src/model.mjs';
+import { makeCanvasApi } from './src/canvasApi.mjs';
+import { buildLiveData, calendarTasks, currentTermCourses, CURRENT_TERM } from './src/liveData.mjs';
+import { createAutoSync } from './src/autoSync.mjs';
 
 const C = { bg: '#F6F7F2', ink: '#253C31', green: '#315F48', muted: '#7C8677', line: '#E5E9DF', soft: '#E9EFDF' };
 const colors = { purple: ['#EFEAF8', '#8271A4'], blue: ['#E8EFF8', '#6284A9'], orange: ['#FAEDDC', '#A47E51'] };
-const KEY = 'courseflow-native-demo-v1';
-const INITIAL = { name: 'Peiang Yu', done: [] };
-const getCourse = id => D.courses.find(c => c.id === id);
-const getLesson = id => D.lessons.find(l => l.id === id);
-const dateLabel = date => new Date(date + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-function lessonTiming(lesson) {
-  const week = D.weeks.find(w => w.course === lesson.course && w.start <= lesson.date && w.end >= lesson.date);
-  const date = new Date(lesson.date + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
-  return [week ? `Week ${week.number}` : null, date].filter(Boolean).join(' · ');
-}
+const INITIAL = { name: '', done: [] };
+const localHost = typeof window !== 'undefined' && ['localhost','127.0.0.1'].includes(window.location?.hostname) ? window.location.hostname : 'localhost';
+const api = makeCanvasApi(process.env.EXPO_PUBLIC_API_URL || `http://${localHost}:8000`);
+const dateLabel = date => date ? new Date(date + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : 'No due date';
 const shiftDate = (date, days) => {
   const value = new Date(date + 'T12:00:00'); value.setDate(value.getDate() + days);
   return `${value.getFullYear()}-${String(value.getMonth()+1).padStart(2,'0')}-${String(value.getDate()).padStart(2,'0')}`;
@@ -44,7 +39,7 @@ function Chip({ title, active, onPress }) {
 }
 function Tag({ course }) {
   return <View style={[s.tag, { backgroundColor: colors[course.color][0] }]}>
-    <Text style={[s.tagText, { color: colors[course.color][1] }]}>{course.code}</Text>
+    <Text numberOfLines={2} style={[s.tagText, { color: colors[course.color][1] }]}>{course.code}</Text>
   </View>;
 }
 function Title({ text, caption, action }) {
@@ -53,16 +48,29 @@ function Title({ text, caption, action }) {
 }
 
 function Workspace() {
+  const [D, setData] = useState(() => buildLiveData({}));
+  const [connectionError,setConnectionError] = useState('');
+  const [refreshing,setRefreshing] = useState(true);
+  const [pendingTask,setPendingTask] = useState(null);
+  const [syncState,setSyncState]=useState(null),[syncing,setSyncing]=useState(false);
+  const syncTimer=useRef(null),syncFinished=useRef(null);
+  const autoSync=useRef(null),syncRuntime=useRef(null);
+  const [calendarItems,setCalendarItems]=useState([]),[calendarError,setCalendarError]=useState(''),[calendarLoading,setCalendarLoading]=useState(false);
+  const calendarGeneration=useRef(0);
+  const generation = useRef(0);
+  const getCourse = id => D.courses.find(c => c.id === id);
+  const getLesson = id => D.lessons.find(l => l.id === id);
+  const lessonTiming = () => '';
   const insets = useSafeAreaInsets();
   const bottomSpacing = Math.max(insets.bottom - 20, 6);
   const [tab, setTab] = useState('todo');
-  const [courseId, setCourseId] = useState('cs');
+  const [courseId, setCourseId] = useState(null);
   const [coursePickerOpen, setCoursePickerOpen] = useState(false);
   const [courseOpen, setCourseOpen] = useState(false);
   const [courseSection, setCourseSection] = useState('overview');
-  const [lessonId, setLessonId] = useState('cs9');
+  const [lessonId, setLessonId] = useState(null);
   const [mode, setMode] = useState('preview');
-  const [reviewId, setReviewId] = useState('cs-review0');
+  const [reviewId, setReviewId] = useState(null);
   const [quizOpen, setQuizOpen] = useState(false);
   const [quizResults, setQuizResults] = useState({});
   const [materialWeeks, setMaterialWeeks] = useState(null);
@@ -82,28 +90,98 @@ function Workspace() {
   const scroll = useRef(null), timer = useRef(null);
   const course = getCourse(courseId), lesson = getLesson(lessonId);
   const assessment = D.reviewAssessments.find(a => a.id === reviewId && a.course === courseId) || D.reviewAssessments.find(a => a.course === courseId);
-  const qs = getLesson(assessment.quizLesson).quiz;
+  const qs = getLesson(assessment?.quizLesson)?.quiz || [];
   const notify = text => { setNotice(text); clearTimeout(timer.current); timer.current = setTimeout(() => setNotice(''), 2400); };
   const top = () => scroll.current?.scrollTo({ y: 0, animated: false });
+  syncRuntime.current={loaded,refreshing,syncing};
 
-  useEffect(() => {
-    let active = true;
-    AsyncStorage.getItem(KEY).then(raw => {
-      if (!active) return;
-      try {
-        const p = JSON.parse(raw);
-        if (p && typeof p.name === 'string' && p.name.trim() && Array.isArray(p.done)) {
-          const next = { name: p.name.slice(0, 60), done: p.done.filter(id => D.tasks.some(t => t.id === id)) };
-          setPrefs(next); setName(next.name);
+  async function reload() {
+    const version=++generation.current;
+    setRefreshing(true);setConnectionError('');
+    try {
+      await api.connect();
+      const [allCourses,tasks,profile,status]=await Promise.all([api.courses(),api.tasks(),api.profile(),api.syncStatus()]);
+      setSyncState(status);setSyncing(status.status==='running');
+      const courses=currentTermCourses(allCourses);
+      const [assignments,modules]=await Promise.all([
+        Promise.all(courses.map(c=>c.assignments_available===false?[]:api.assignments(c.id))),Promise.all(courses.map(c=>c.modules_available===false?[]:api.modules(c.id)))]);
+      if(version!==generation.current)return;
+      const next=buildLiveData({courses,tasks,profile,assignments:assignments.flat(),modules:modules.flatMap((items,i)=>items.map(m=>({...m,course:courses[i].id})))});
+      next.semester=CURRENT_TERM;
+      setData(next);setCourseId(id=>courses.some(c=>c.id===id)?id:courses[0]?.id ?? null);
+      if(courseOpen&&!courses.some(c=>c.id===courseId))setCourseOpen(false);
+      setFilter(current=>current==='all'||courses.some(c=>c.id===current)?current:'all');
+      setPrefs({name:profile.display_name,done:next.tasks.filter(t=>t.status==='done').map(t=>t.id)});
+      setName(profile.display_name);setLoaded(true);
+    } catch(error){if(version===generation.current){setConnectionError(error.message);autoSync.current?.failed(error);}}
+    finally{if(version===generation.current)setRefreshing(false);}
+  }
+  useEffect(()=>{reload();return()=>{generation.current++;clearTimeout(timer.current);};},[]);
+  useEffect(()=>{
+    const active=()=>!syncRuntime.current.refreshing&&
+      (Platform.OS==='web'?typeof document!=='undefined'&&document.visibilityState==='visible':AppState.currentState==='active');
+    const controller=createAutoSync({
+      getStatus:async()=>{await api.connect();return api.syncStatus();},startSync:()=>api.syncCanvas(),isActive:active,
+      onStatus:state=>{
+        setSyncState(state);if(state.status==='running')setSyncing(true);
+        if(!syncRuntime.current.loaded&&!syncRuntime.current.refreshing)reload();
+      },
+      onError:error=>setConnectionError(error.message),
+    });
+    autoSync.current=controller;
+    const check=()=>controller.check();
+    const interval=setInterval(check,30000);
+    let subscription;
+    if(Platform.OS==='web'){
+      window.addEventListener('focus',check);document.addEventListener('visibilitychange',check);
+    }else subscription=AppState.addEventListener('change',state=>{if(state==='active')check();});
+    return()=>{
+      controller.dispose();clearInterval(interval);subscription?.remove();
+      if(Platform.OS==='web'){window.removeEventListener('focus',check);document.removeEventListener('visibilitychange',check);}
+      if(autoSync.current===controller)autoSync.current=null;
+    };
+  },[]);
+  useEffect(()=>{
+    autoSync.current?.observe(syncState);
+    if(loaded&&!refreshing)autoSync.current?.check();
+  },[loaded,refreshing,syncState]);
+  useEffect(()=>{
+    if(!syncing)return;
+    let active=true;
+    const poll=async()=>{
+      try{
+        const state=await api.syncStatus();if(!active)return;autoSync.current?.observe(state);setSyncState(state);
+        if(state.status==='running'){syncTimer.current=setTimeout(poll,1500);return;}
+        setSyncing(false);
+        if(state.run_id!==syncFinished.current){
+          syncFinished.current=state.run_id;
+          setData(buildLiveData({}));setLoaded(false);setCourseOpen(false);setCalendarItems([]);setSheet(null);setCoursePickerOpen(false);
+          await reload();
+          notify(state.status==='failed'?'Sync failed. See Profile for details.':state.status==='succeeded_with_warnings'?'Synced with access warnings. See Profile.':'Canvas data synced.');
         }
-      } catch {}
-    }).catch(() => { if (active) notify('Progress will last this session.'); })
-      .finally(() => { if (active) setLoaded(true); });
-    return () => { active = false; clearTimeout(timer.current); };
-  }, []);
-  useEffect(() => {
-    if (loaded) AsyncStorage.setItem(KEY, JSON.stringify(prefs)).catch(() => notify('Could not save progress.'));
-  }, [prefs, loaded]);
+      }catch(error){if(active){autoSync.current?.failed(error);setSyncing(false);setConnectionError(error.message);}}
+    };
+    poll();return()=>{active=false;clearTimeout(syncTimer.current);};
+  },[syncing]);
+  async function syncCanvas(){
+    if(syncing)return;
+    setConnectionError('');
+    await autoSync.current?.check({force:true});
+  }
+  async function reloadCalendar(){
+    const version=++calendarGeneration.current;
+    setCalendarItems([]);setCalendarError('');
+    if(!D.courses.length){setCalendarLoading(false);return;}
+    setCalendarLoading(true);
+    const start=new Date(calendarWeek+'T00:00:00');
+    const end=new Date(shiftDate(calendarWeek,7)+'T00:00:00');end.setMilliseconds(-1);
+    try{
+      const rows=await api.calendar(D.courses.map(c=>c.id),start.toISOString(),end.toISOString());
+      if(version===calendarGeneration.current)setCalendarItems(rows);
+    }catch(error){if(version===calendarGeneration.current)setCalendarError(error.message);}
+    finally{if(version===calendarGeneration.current)setCalendarLoading(false);}
+  }
+  useEffect(()=>{reloadCalendar();return()=>{calendarGeneration.current++;};},[calendarWeek,D.courses]);
   useEffect(() => {
     const handler = BackHandler.addEventListener('hardwareBackPress', () => {
       if (sheet) { setSheet(null); return true; }
@@ -139,11 +217,21 @@ function Workspace() {
     if (target) setReviewId(target.id);
     setQuizOpen(nextMode === 'quiz');
   }
-  function openCourse(id) { setStudyMaterialOrigin(false); setMaterialWeeks(null); selectLesson(D.lessons.find(l => l.course === id).id); if (mode === 'exam') setMode('review'); setCourseSection('overview'); setCourseOpen(true); setTab('courses'); setSheet(null); top(); }
-  function toggle(id) {
-    setPrefs(p => ({ ...p, done: p.done.includes(id) ? p.done.filter(x => x !== id) : [...p.done, id] }));
+  function openCourse(id) { setStudyMaterialOrigin(false); setMaterialWeeks(null); setCourseId(id); setCourseSection('overview'); setCourseOpen(true); setTab('courses'); setSheet(null); top(); }
+  async function toggle(id) {
+    if(pendingTask!==null)return;
+    const task=datedTasks.find(t=>t.id===id);if(!task || task.readOnly)return;
+    setPendingTask(id);
+    try {
+      const saved=task.backendId ? task : await api.addTask({course_id:task.course,assignment_id:task.assignmentId,title:task.title,due_at:task.dueAt});
+      if(!task.backendId)setData(current=>({...current,tasks:current.tasks.map(t=>t.id===id?{...t,backendId:saved.id}:t)}));
+      const updated=await api.updateTask(task.backendId || saved.id,prefs.done.includes(id)?'todo':'done');
+      setData(current=>({...current,tasks:current.tasks.map(t=>t.id===id?{...t,backendId:updated.id,status:updated.status}:t)}));
+      setPrefs(p=>({...p,done:updated.status==='done'?[...p.done.filter(x=>x!==id),id]:p.done.filter(x=>x!==id)}));
+    }catch(error){notify(error.message);}finally{setPendingTask(null);}
   }
-  const tasks = visibleTasks(D.tasks, { filter, status: 'active', done: prefs.done, sort: 'due', today: D.today, date: selectedDate });
+  const datedTasks=calendarTasks(calendarItems,D.tasks);
+  const tasks = visibleTasks(datedTasks, { filter, status: 'active', done: prefs.done, sort: 'due', today: D.today, date: selectedDate });
   const calendarDays = Array.from({ length: 7 }, (_, i) => shiftDate(calendarWeek, i));
 
   function calendar() {
@@ -151,6 +239,7 @@ function Workspace() {
       <View style={s.calendarMonthRow}>
         <Text style={s.calendarMonth}>{new Date(calendarWeek+'T12:00:00').toLocaleDateString('en-US',{month:'long',year:'numeric'})}</Text>
         <Pressable accessibilityRole="button" accessibilityLabel="Today" onPress={() => { setSelectedDate(D.today); setCalendarWeek(weekStart(D.today)); top(); }} style={s.todayButton}><Text style={s.link}>Today</Text></Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="Refresh Canvas calendar" disabled={calendarLoading} onPress={reloadCalendar} style={s.calendarArrow}><Icon name="refresh-cw" size={16}/></Pressable>
         {[-1,1].map(direction => <Pressable key={direction} accessibilityRole="button" accessibilityLabel={direction < 0 ? 'Previous week' : 'Next week'} style={s.calendarArrow} onPress={() => { const next=shiftDate(calendarWeek,direction*7); setCalendarWeek(next); setSelectedDate(shiftDate(selectedDate,direction*7)); top(); }}><Icon name={direction < 0 ? 'chevron-left' : 'chevron-right'} size={19} /></Pressable>)}
       </View>
       <View style={s.calendarDays}>{calendarDays.map(date => {
@@ -158,7 +247,7 @@ function Workspace() {
         return <Pressable accessibilityRole="button" accessibilityLabel={new Date(date+'T12:00:00').toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric'})} accessibilityState={{selected:active}} key={date} style={[s.calendarDay,active&&s.calendarDayActive]} onPress={() => { setSelectedDate(date); top(); }}>
           <Text style={[s.calendarWeekday,active&&s.calendarSelectedText]}>{new Date(date+'T12:00:00').toLocaleDateString('en-US',{weekday:'short'})}</Text>
           <Text style={[s.calendarNumber,active&&s.calendarSelectedText]}>{Number(date.slice(-2))}</Text>
-          <View style={[s.calendarDot,{backgroundColor:D.tasks.some(t => t.plannedDate===date&&!prefs.done.includes(t.id)&&(filter==='all'||t.course===filter)) ? active?'white':C.green : 'transparent'}]} />
+          <View style={[s.calendarDot,{backgroundColor:datedTasks.some(t => t.plannedDate===date&&!prefs.done.includes(t.id)&&(filter==='all'||t.course===filter)) ? active?'white':C.green : 'transparent'}]} />
         </Pressable>;
       })}</View>
     </View>;
@@ -169,16 +258,19 @@ function Workspace() {
         <View><Text accessibilityRole="header" style={s.title}>{selectedDate===D.today?'Today':dateLabel(selectedDate)}</Text><Text style={s.caption}>{new Date(selectedDate+'T12:00:00').toLocaleDateString('en-US',{weekday:'long'})}</Text></View>
         <Pressable accessibilityRole="button" accessibilityLabel="Filter to-do courses" style={s.courseFilter} onPress={() => setSheet({type:'todo-courses'})}><Icon name="sliders" size={15} /><Text style={s.buttonText}>{filter==='all'?'All courses':getCourse(filter).code}</Text></Pressable>
       </View>
-      <View style={{gap:12}}>{tasks.length ? tasks.map(t => <View key={t.id} style={[s.dayTask,{borderLeftColor:taskColor(t.type)}]}>
-        <Pressable accessibilityRole="checkbox" accessibilityLabel={`Complete ${t.title}`} accessibilityState={{checked:prefs.done.includes(t.id),disabled:!loaded}} disabled={!loaded} onPress={() => toggle(t.id)} style={s.checkTouch}>
+      {calendarLoading&&<Text style={s.empty}>Loading Canvas calendar…</Text>}
+      {!!calendarError&&<View accessibilityRole="alert"><Text style={s.caption}>{calendarError}</Text><Button title="Retry calendar" onPress={reloadCalendar}/></View>}
+      {!calendarLoading&&!calendarError&&<View style={{gap:12}}>{tasks.length ? tasks.map(t => <View key={t.id} style={[s.dayTask,{borderLeftColor:taskColor(t.type)}]}>
+        {t.readOnly?<View style={s.checkTouch}><Icon name="calendar" size={18}/></View>:
+        <Pressable accessibilityRole="checkbox" accessibilityLabel={`Complete ${t.title}`} accessibilityState={{checked:prefs.done.includes(t.id),disabled:!loaded || pendingTask!==null}} disabled={!loaded || pendingTask!==null} onPress={() => toggle(t.id)} style={s.checkTouch}>
           <View style={[s.checkbox,prefs.done.includes(t.id)&&s.checked]}>{prefs.done.includes(t.id)&&<Icon name="check" size={12} color="white" />}</View>
-        </Pressable>
+        </Pressable>}
         <Pressable accessibilityRole="button" accessibilityLabel={t.title} onPress={() => setSheet({type:'task',task:t})} style={s.taskText}>
           <View style={[s.rowBetween,{marginBottom:5}]}><Text style={[s.dayTaskType,{color:taskColor(t.type)}]}>{t.type==='Exam prep'?'Review':t.type}</Text><Tag course={getCourse(t.course)} /></View>
           <Text style={[s.dayTaskTitle,prefs.done.includes(t.id)&&s.strike]}>{t.title}</Text>
-          <View style={s.meta}><Icon name="clock" size={12} color={C.muted} /><Text style={s.dayDue}>Due {dateLabel(t.due)} · {t.dueTime}</Text></View>
+          <View style={s.meta}><Icon name="clock" size={12} color={C.muted} /><Text style={s.dayDue}>{t.type==='Assignment'?'Due ':''}{dateLabel(t.due)}{t.dueTime?` · ${t.dueTime}`:''}</Text></View>
         </Pressable>
-      </View>) : <Text style={s.empty}>No tasks left for this day.</Text>}</View>
+      </View>) : <Text style={s.empty}>No Canvas calendar items for this day.</Text>}</View>}
     </>;
   }
   function courses() {
@@ -188,7 +280,7 @@ function Workspace() {
         <View style={{ flex: 1 }}><Text style={s.courseCode}>{c.code}</Text><Text style={s.courseName}>{c.short}</Text></View>
         <Icon name="chevron-right" size={17} color={C.muted} />
       </Pressable>)}</View></>;
-    return <CourseDetail key={course.id} course={course} section={courseSection}
+    return <CourseDetail key={course.id} data={D} course={course} section={courseSection}
       focusWeeks={materialWeeks} onFocusWeek={y => scroll.current?.scrollTo({ y, animated: false })}
       onSection={section => { setCourseSection(section); top(); }}
       onMaterial={material => setSheet({ type: 'material', material })} />;
@@ -201,6 +293,16 @@ function Workspace() {
     setTab('courses'); setMaterialWeeks(null); setStudyMaterialOrigin(true); setCourseSection('schedule'); setCourseOpen(true); top();
   }
   function study() {
+    if(!lesson && !assessment)return <>
+      <View style={s.studyCourseRow}><Pressable accessibilityRole="button" accessibilityLabel="Choose course" onPress={()=>setCoursePickerOpen(true)} style={s.studyCoursePicker}>
+        <Icon name="menu" size={20}/><Text numberOfLines={2} style={s.studyCourseCode}>{course?.code || 'Courses'}</Text><Text numberOfLines={1} style={s.studyCourseName}>{course?.short || ''}</Text>
+      </Pressable></View>
+      <View style={[s.card,s.padding]}><Text style={s.sectionTitle}>{mode==='preview'?'Preview':'Review'}</Text>
+        <Text style={s.caption}>{mode==='preview'?'No preview has been generated for this course.':'No review or practice quiz has been generated for this course.'}</Text>
+        <Button title={mode==='preview'?'Course materials':'Course schedule'} icon={mode==='preview'?'folder':'calendar'} disabled={!course} style={{marginTop:20}}
+          onPress={()=>{setTab('courses');setStudyMaterialOrigin(true);setCourseOpen(true);setCourseSection(mode==='preview'?'materials':'schedule');top();}}/>
+      </View>
+    </>;
     if (quizOpen) return <>
       <Pressable accessibilityRole="button" accessibilityLabel="Back to review" style={s.back} onPress={() => { setQuizOpen(false); top(); }}><Icon name="arrow-left" /><Text style={s.link}>Review</Text></Pressable>
       <Title text="Practice quiz" caption={`For ${assessment.title} · ${course.code}`} />
@@ -274,29 +376,37 @@ function Workspace() {
   }
   function profile() {
     return <><Title text="Profile" /><View style={[s.card, s.padding]}>
-      <Text style={s.label}>Name</Text><TextInput accessibilityLabel="Your name" style={s.input} value={name} onChangeText={setName} maxLength={60} returnKeyType="done" />
-      <Button title="Save" primary disabled={!loaded} onPress={() => {
-        if (!name.trim()) { notify('Enter your name.'); return; }
-        setPrefs(p => ({ ...p, name: name.trim() })); notify('Saved.');
-      }} />
-    </View><View style={[s.card, { marginTop: 18 }]}><View style={s.listRow}><Icon name="link" /><Text style={[s.rowTitle, { flex: 1 }]}>Canvas</Text><Text style={s.small}>Not connected</Text></View>
-      <Pressable accessibilityRole="button" accessibilityLabel="About demo" style={s.listRow} onPress={() => setSheet({ type: 'about' })}>
-        <Icon name="info" /><Text style={[s.rowTitle, { flex: 1 }]}>About demo</Text><Icon name="chevron-right" size={16} />
+      <Text style={s.label}>Name</Text><TextInput accessibilityLabel="Your name" style={s.input} value={name} editable={false} />
+      <Button title={syncing?`Syncing ${syncState?.progress || 0}%`:'Sync Canvas now'} icon="refresh-cw" primary disabled={syncing || refreshing} onPress={syncCanvas} />
+      <Text style={s.caption}>{syncState?.last_success_at?`Last successful sync: ${new Date(syncState.last_success_at).toLocaleString()}`:'No completed sync recorded yet.'}</Text>
+      {syncing&&<Text accessibilityRole="status" style={s.caption}>{syncState?.message}</Text>}
+      {syncState?.status==='failed'&&<Text accessibilityRole="alert" style={[s.caption,{color:'#A34F3D'}]}>{syncState.message}</Text>}
+      {syncState?.warnings?.map((warning,index)=><Text key={index} style={s.caption}>{warning}</Text>)}
+    </View><View style={[s.card, { marginTop: 18 }]}><View style={s.listRow}><Icon name="link" /><Text style={[s.rowTitle, { flex: 1 }]}>Canvas</Text><Text style={s.small}>{loaded?'Connected':'Unavailable'}</Text></View>
+      <Pressable accessibilityRole="button" accessibilityLabel="About CourseFlow" style={s.listRow} onPress={() => setSheet({ type: 'about' })}>
+        <Icon name="info" /><Text style={[s.rowTitle, { flex: 1 }]}>About CourseFlow</Text><Icon name="chevron-right" size={16} />
       </Pressable>
-      <Pressable accessibilityRole="button" accessibilityLabel="Reset demo" style={s.listRow} onPress={() => setSheet({ type: 'reset' })}>
-        <Icon name="rotate-ccw" /><Text style={s.rowTitle}>Reset demo</Text>
-      </Pressable></View></>;
+      </View></>;
   }
   function sheetContent() {
     if (!sheet) return null;
     if (sheet.type === 'task') {
       const t = sheet.task;
-      return <><Tag course={getCourse(t.course)} /><Text style={s.sheetTitle}>{t.title}</Text><Text style={s.caption}>{t.type} · {dateLabel(t.due)} {t.dueTime} · {t.effort < 1 ? t.effort * 60 + ' min' : t.effort + ' hours'}</Text>
-        <Text style={s.sheetText}>{t.reason}</Text><Button primary title={t.mode === 'exam' ? 'Open exam plan' : t.mode ? `Open ${t.mode}` : 'View course materials'} icon="arrow-right"
-          onPress={() => t.mode ? openStudy(t.lesson, t.mode) : openCourse(t.course)} /></>;
+      return <><Tag course={getCourse(t.course)} /><Text style={s.sheetTitle}>{t.title}</Text><Text style={s.caption}>{t.type} · {dateLabel(t.due)} {t.dueTime || ''}{t.effort ? ` · ${t.effort*60} min` : ''}</Text>
+        <Text style={s.sheetText}>{t.reason}</Text><Button primary title="View course schedule" icon="arrow-right" onPress={()=>{openCourse(t.course);setCourseSection('schedule');}}/>
+        {t.url?.startsWith('https://')&&<Button title="Open in Canvas" icon="external-link" style={{marginTop:10}} onPress={()=>Linking.openURL(t.url).catch(()=>notify('Could not open Canvas.'))}/>}</>;
     }
     if (sheet.type === 'material') {
       const m = sheet.material;
+      if(m.source==='canvas')return <>
+        <Text style={s.small}>{m.kind}</Text><Text style={s.sheetTitle}>{m.title}</Text>
+        {!!m.preview_image&&<Image source={{uri:m.preview_image}} accessibilityLabel={`${m.title}, page 1`} style={{width:'100%',aspectRatio:m.aspect_ratio || 0.77}} resizeMode="contain"/>}
+        {!!m.page_count&&<Text style={s.caption}>Page 1 of {m.page_count}</Text>}
+        {!!m.text&&<Text selectable style={s.sheetText}>{m.text}</Text>}
+        {m.preview_unavailable&&<Text style={s.caption}>Preview unavailable. Open the file in Canvas.</Text>}
+        {(m.links || []).map((link,index)=><Button key={index} title={link.title} icon="external-link" style={{marginTop:10}} onPress={()=>Linking.openURL(link.url).catch(()=>notify('Could not open resource.'))}/>)}
+        {m.open_url&&<Button title="Open in Canvas" icon="external-link" primary style={{marginTop:18}} onPress={()=>Linking.openURL(m.open_url).catch(()=>notify('Could not open Canvas.'))}/>}
+      </>;
       return <><Text style={s.small}>{dateLabel(m.date)} · {m.kind}</Text><Text style={s.sheetTitle}>{m.title}</Text>
         {m.points.map(p => <Text key={p} style={s.notePoint}>•  {p}</Text>)}
         {m.lesson && <Button primary title="Study this lesson" icon="arrow-right" style={{ marginTop: 20 }} onPress={() => openStudy(m.lesson)} />}
@@ -309,20 +419,15 @@ function Workspace() {
         <View style={{ flex: 1 }}><Text style={s.rowTitle}>{l.title}</Text><Text style={s.caption}>Lecture {l.number} · {lessonTiming(l)}</Text></View>
         {lessonId === l.id && <Icon name="check" size={17} />}
       </Pressable>)}</>;
-    if (sheet.type === 'reset') return <><Text style={s.sheetTitle}>Reset demo?</Text><Text style={s.sheetText}>Clear saved tasks, name, and quiz answers.</Text>
-      <Button primary title="Reset" onPress={() => {
-        setQuizResults({}); setPrefs(INITIAL); setName(INITIAL.name); resetQuiz(); setFilter('all'); setSelectedDate(D.today); setCalendarWeek(weekStart(D.today));
-        setCourseId('cs'); setLessonId('cs9'); setMode('review'); setSheet(null); navigate('todo');
-      }} /><Button title="Cancel" style={{ marginTop: 9 }} onPress={() => setSheet(null)} /></>;
-    return <><Text style={s.sheetTitle}>CourseFlow prototype</Text><Text style={s.sheetText}>Sample courses, guides, and quizzes. Canvas and live AI are not connected.</Text>
-      <Text style={s.feedbackText}>Demo date: Oct 29, 2026. Tasks and name are saved on this device. The calendar shows tasks planned for each day; each task has its own deadline. Resource links open topic searches.</Text></>;
+    return <><Text style={s.sheetTitle}>CourseFlow</Text><Text style={s.sheetText}>Connected to your synced Canvas courses and assignments.</Text>
+      <Text style={s.feedbackText}>Course materials, syllabus and visible grades are loaded from Canvas. AI study content is not available yet. Personal task completion does not submit assignments to Canvas.</Text></>;
   }
 
   return <SafeAreaView style={s.safe} edges={['top', 'left', 'right']}><StatusBar style="dark" />
     {courseOpen ? <View style={[s.topbar, s.courseHeader]}>
       <Pressable accessibilityRole="button" accessibilityLabel={studyMaterialOrigin ? 'Back to study' : courseSection === 'overview' ? 'Back to courses' : 'Back to course overview'}
         onPress={courseBack} style={s.headerBack}><Icon name="arrow-left" size={23} /></Pressable>
-      <View style={s.courseHeaderTitle}><Text accessibilityRole="header" style={s.headerCourseCode}>{course.code}</Text>
+      <View style={s.courseHeaderTitle}><Text numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.7} accessibilityRole="header" style={s.headerCourseCode}>{course?.code}</Text>
         <Text numberOfLines={2} style={s.headerCourseName}>{course.name}</Text></View>
       <View style={s.headerBack} />
     </View> : tab === 'study' ? <View style={[s.topbar, s.studyHeader]}>
@@ -335,11 +440,12 @@ function Workspace() {
       <Pressable accessibilityRole="button" accessibilityLabel="Open profile" onPress={() => navigate('profile')} style={s.profileTouch}>
         <View style={s.profileAvatar}><Icon name="user" size={19} /></View>
       </Pressable>
-      <Pressable accessibilityRole="button" accessibilityLabel="About prototype" onPress={() => setSheet({ type: 'about' })} style={s.demoBadge}><View style={s.demoDot} /><Text style={s.demoText}>Demo</Text></Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel="Sync Canvas now" disabled={refreshing || syncing} onPress={syncCanvas} style={s.demoBadge}><Icon name="refresh-cw" size={14}/><Text style={s.demoText}>{syncing?`${syncState?.progress || 0}%`:refreshing?'Loading':'Sync'}</Text></Pressable>
     </View>}
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" contentContainerStyle={[s.content, courseOpen && s.courseContent]} showsVerticalScrollIndicator={false}>
-        {tab === 'todo' ? todo() : tab === 'courses' ? courses() : tab === 'study' ? study() : profile()}
+        {!!connectionError&&<View accessibilityRole="alert" style={{marginBottom:16}}><Text style={s.caption}>{connectionError}</Text><Button title="Reconnect" onPress={reload}/></View>}
+        {!loaded ? <Text style={s.empty}>{refreshing?'Loading Canvas data…':'Canvas data unavailable.'}</Text> : tab === 'todo' ? todo() : tab === 'courses' ? courses() : tab === 'study' ? study() : profile()}
       </ScrollView>
     </KeyboardAvoidingView>
     <View style={[s.bottomBar, { paddingBottom: bottomSpacing }]}>{[['courses', 'book-open', 'Courses'], ['todo', 'check-square', 'To-do'], ['study', 'feather', 'Study'], ['profile', 'user', 'Profile']].map(([id, icon, title]) =>
@@ -352,7 +458,7 @@ function Workspace() {
     {notice !== '' && <View accessibilityRole="alert" style={[s.toast, { bottom: 78 + bottomSpacing }]}><Text style={s.toastText}>{notice}</Text></View>}
     <CoursePicker visible={coursePickerOpen} courses={D.courses} semester={D.semester} selectedId={courseId}
       onClose={() => setCoursePickerOpen(false)} onSelect={id => {
-        selectLesson(D.lessons.find(lesson => lesson.course === id).id); setCoursePickerOpen(false);
+        setCourseId(id);setCoursePickerOpen(false);
       }} />
     <Modal visible={!!sheet} transparent animationType="slide" onRequestClose={() => setSheet(null)}>
       <View style={s.overlay}><SafeAreaView edges={['bottom']} style={s.sheet}>
@@ -380,7 +486,7 @@ const s = StyleSheet.create({
   dayTaskTitle: { fontSize: 15, lineHeight: 22, fontWeight: '500', color: C.ink }, dayTaskType: { fontSize: 11, fontWeight: '600' }, dayDue: { fontSize: 11, color: C.muted },
   safe: { flex: 1, backgroundColor: C.bg, width: '100%', maxWidth: 600, alignSelf: 'center' },
   topbar: { height: 60, paddingHorizontal: 22, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: C.line },
-  courseHeader: { height: 70, paddingHorizontal: 12 },
+  courseHeader: { height: 'auto', minHeight: 70, paddingVertical: 8, paddingHorizontal: 12 },
   headerBack: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   courseHeaderTitle: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 },
   headerCourseCode: { fontSize: 18, lineHeight: 24, fontWeight: '600', color: C.ink },
@@ -400,7 +506,7 @@ const s = StyleSheet.create({
   studyCoursePicker: { flexDirection: 'row', gap: 7, alignItems: 'center', minHeight: 44, paddingRight: 3, flexShrink: 1 },
   studyDateRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 6, marginBottom: 18 },
   studyDateText: { fontSize: 11, lineHeight: 18, color: C.muted },
-  studyCourseCode: { fontSize: 15, fontWeight: '600', color: C.ink },
+  studyCourseCode: { fontSize: 15, fontWeight: '600', color: C.ink, flexShrink: 1 },
   studyCourseName: { fontSize: 12, lineHeight: 18, flexShrink: 1, color: C.muted },
   sortButton: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 8 }, link: { fontSize: 11, fontWeight: '600', color: C.green },
   examBanner: { flexDirection: 'row', gap: 12, alignItems: 'center', backgroundColor: C.soft, padding: 16, borderRadius: 13, marginBottom: 21 },
@@ -409,7 +515,7 @@ const s = StyleSheet.create({
   task: { flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: '#F0F2EA', paddingVertical: 15, paddingRight: 15, alignItems: 'flex-start' },
   checkTouch: { width: 43, minHeight: 44, paddingTop: 2, alignItems: 'center' }, checkbox: { width: 17, height: 17, borderRadius: 5, borderWidth: 1, borderColor: '#C9D2C0', alignItems: 'center', justifyContent: 'center' }, checked: { backgroundColor: C.green, borderColor: C.green },
   taskText: { flex: 1 }, taskEnd: { paddingLeft: 8, paddingTop: 2 }, rowTitle: { fontSize: 13, lineHeight: 20, fontWeight: '500', color: C.ink }, taskType: { fontSize: 10, color: '#919A87', marginTop: 3 },
-  meta: { flexDirection: 'row', gap: 8, alignItems: 'center', marginTop: 8, flexWrap: 'wrap' }, tag: { alignSelf: 'flex-start', borderRadius: 4, paddingHorizontal: 6, paddingVertical: 3 }, tagText: { fontSize: 9, fontWeight: '500' },
+  meta: { flexDirection: 'row', gap: 8, alignItems: 'center', marginTop: 8, flexWrap: 'wrap' }, tag: { alignSelf: 'flex-start', maxWidth:'72%', borderRadius: 4, paddingHorizontal: 6, paddingVertical: 3 }, tagText: { fontSize: 9, fontWeight: '500' },
   small: { fontSize: 10, lineHeight: 16, color: C.muted }, strike: { textDecorationLine: 'line-through', color: '#9BA38F' }, empty: { padding: 25, fontSize: 12, color: C.muted, textAlign: 'center' },
   listRow: { padding: 17, flexDirection: 'row', gap: 12, alignItems: 'center', borderBottomWidth: 1, borderBottomColor: '#EDF0E7', minHeight: 72 },
   courseList: { gap: 13 },

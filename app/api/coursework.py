@@ -3,25 +3,31 @@ from datetime import datetime
 from secrets import compare_digest
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.db.models import Assignment, Course, Enrollment, Module, StudyTask
+from app.db.models import Assignment, Course, Enrollment, Module, StudyTask, User
 from app.db.session import get_db
+from app.api.local_session import COOKIE, valid_session
+from app.canvas.visibility import resource_available, resource_ids, snapshot_for, visible_courses
 
 router = APIRouter(prefix="/api/v1", tags=["coursework"])
 bearer = HTTPBearer(auto_error=False)
 
 
-def development_user(credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
+def development_user(request: Request, credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
     settings = get_settings()
     expected = settings.development_api_token
     if settings.app_env != "development" or expected is None or len(expected.get_secret_value()) < 32 or not settings.development_user_id:
         raise HTTPException(503, "Development identity is not configured; production login is pending")
+    if credentials is None and valid_session(request.cookies.get(COOKIE), settings):
+        if request.method not in ('GET','HEAD','OPTIONS') and request.headers.get('origin') not in settings.cors_origins:
+            raise HTTPException(403,'Browser origin is not allowed')
+        return settings.development_user_id
     if credentials is None or not compare_digest(credentials.credentials.encode(), expected.get_secret_value().encode()):
         raise HTTPException(401, "Authentication required", headers={"WWW-Authenticate": "Bearer"})
     return settings.development_user_id
@@ -32,7 +38,8 @@ Identity = Annotated[int, Depends(development_user)]
 
 
 def require_course(db, user_id, course_id):
-    if db.get(Enrollment, (user_id, course_id)) is None:
+    allowed=visible_courses(db,user_id)
+    if db.get(Enrollment, (user_id, course_id)) is None or (allowed is not None and course_id not in allowed):
         raise HTTPException(404, "Course unavailable")
 
 
@@ -45,6 +52,21 @@ class CourseResponse(Record):
     name: str
     course_code: str | None
     term_name: str | None
+    assignments_available: bool = True
+    modules_available: bool = True
+
+
+class ProfileResponse(Record):
+    id: int
+    display_name: str
+
+
+@router.get('/me', response_model=ProfileResponse)
+def profile(db: DB, user_id: Identity):
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(401, 'Account unavailable')
+    return user
 
 
 class AssignmentResponse(Record):
@@ -95,19 +117,32 @@ class TaskStatus(BaseModel):
 
 @router.get("/courses", response_model=list[CourseResponse])
 def courses(db: DB, user_id: Identity):
-    return list(db.scalars(select(Course).join(Enrollment).where(Enrollment.user_id == user_id).order_by(Course.id)))
+    query=select(Course).join(Enrollment).where(Enrollment.user_id==user_id).order_by(Course.id)
+    allowed=visible_courses(db,user_id)
+    if allowed is not None:query=query.where(Course.id.in_(allowed))
+    return [CourseResponse.model_validate(course).model_dump() | {
+        'assignments_available':resource_available(db,user_id,course.id,'assignments'),
+        'modules_available':resource_available(db,user_id,course.id,'modules')} for course in db.scalars(query)]
 
 
 @router.get("/courses/{course_id}/assignments", response_model=list[AssignmentResponse])
 def assignments(course_id: int, db: DB, user_id: Identity):
     require_course(db, user_id, course_id)
-    return list(db.scalars(select(Assignment).where(Assignment.course_id == course_id).order_by(Assignment.due_at.asc().nulls_last(), Assignment.id)))
+    if not resource_available(db,user_id,course_id,'assignments'):raise HTTPException(403,'Canvas assignment access unavailable')
+    query=select(Assignment).where(Assignment.course_id==course_id).order_by(Assignment.due_at.asc().nulls_last(),Assignment.id)
+    ids=resource_ids(db,user_id,course_id,'assignments')
+    if ids is not None:query=query.where(Assignment.id.in_(ids))
+    return list(db.scalars(query))
 
 
 @router.get("/courses/{course_id}/modules", response_model=list[ModuleResponse])
 def modules(course_id: int, db: DB, user_id: Identity):
     require_course(db, user_id, course_id)
-    return list(db.scalars(select(Module).where(Module.course_id == course_id).order_by(Module.position.asc().nulls_last(), Module.id)))
+    if not resource_available(db,user_id,course_id,'modules'):raise HTTPException(403,'Canvas module access unavailable')
+    query=select(Module).where(Module.course_id==course_id).order_by(Module.position.asc().nulls_last(),Module.id)
+    ids=resource_ids(db,user_id,course_id,'modules')
+    if ids is not None:query=query.where(Module.id.in_(ids))
+    return list(db.scalars(query))
 
 
 @router.get("/tasks", response_model=list[TaskResponse])
@@ -115,6 +150,11 @@ def tasks(db: DB, user_id: Identity, include_done: bool = False):
     query = select(StudyTask).join(Enrollment, (Enrollment.user_id == StudyTask.user_id) & (Enrollment.course_id == StudyTask.course_id)).where(StudyTask.user_id == user_id)
     if not include_done:
         query = query.where(StudyTask.status != "done")
+    snapshot=snapshot_for(db,user_id)
+    if snapshot is not None:
+        assignments=[id for entry in snapshot.values() for id in entry.get('assignments',[])]
+        query=query.where(StudyTask.course_id.in_([int(id) for id in snapshot]),
+                          StudyTask.assignment_id.is_(None) | StudyTask.assignment_id.in_(assignments))
     # Earliest deadlines first, undated tasks last, stable tie-breaking by ID.
     return list(db.scalars(query.order_by(StudyTask.due_at.asc().nulls_last(), StudyTask.id)))
 
@@ -126,6 +166,8 @@ def create_task(request: TaskCreate, db: DB, user_id: Identity):
         assignment = db.get(Assignment, request.assignment_id)
         if assignment is None or assignment.course_id != request.course_id:
             raise HTTPException(404, "Assignment unavailable")
+        ids=resource_ids(db,user_id,request.course_id,'assignments')
+        if ids is not None and assignment.id not in ids:raise HTTPException(404,'Assignment unavailable')
     task = StudyTask(user_id=user_id, **request.model_dump(), status="todo")
     db.add(task)
     db.commit()
@@ -139,6 +181,8 @@ def update_task(task_id: int, request: TaskStatus, db: DB, user_id: Identity):
     if task is None or task.user_id != user_id:
         raise HTTPException(404, "Task unavailable")
     require_course(db, user_id, task.course_id)
+    ids=resource_ids(db,user_id,task.course_id,'assignments')
+    if task.assignment_id is not None and ids is not None and task.assignment_id not in ids:raise HTTPException(404,'Task unavailable')
     task.status = request.status
     db.commit()
     db.refresh(task)
