@@ -1,7 +1,8 @@
 # Local Canvas web integration
 
-This is a single-account, localhost-only development connection. No production
-login, hosted access or mobile-network session is claimed.
+This web connection is a single-account, localhost-only development connection.
+For optional native Expo Go LAN pairing, see [mobile setup](MOBILE_EXPO_GO.md).
+Neither flow provides production login or hosted access.
 
 ## Start
 
@@ -85,7 +86,8 @@ Canvas drop rules or grading periods. Hidden or unavailable totals stay empty.
 Only the configured student's posted assignment scores are returned; excused and
 unposted scores stay empty. Category points summarize visible graded work and
 are not represented as the authoritative Canvas category calculation. No grade
-writes are made to Canvas. AI content shows an explicit unavailable state. The old
+writes are made to Canvas. AI content uses the Study integration described in
+[AI study setup](AI_STUDY.md); real generation requires a backend OpenAI key. The old
 sample dataset remains as a test fixture only and is not loaded by runtime screens.
 
 ## Verify

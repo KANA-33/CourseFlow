@@ -298,7 +298,8 @@ def test_study_content_api_enforces_access_and_persists_attempts(sessions, docum
             scored = client.post(attempts_url, json={"answers": [1, 0]})
             assert scored.status_code == 201
             attempt = scored.json()
-            assert attempt == {"id": attempt["id"], "study_content_id": quiz["id"], "score": 1, "max_score": 2}
+            assert attempt == {"id": attempt["id"], "study_content_id": quiz["id"], "score": 1, "max_score": 2,
+                               "feedback": [{"correct": True, "correct_choice": 1}, {"correct": False, "correct_choice": 2}]}
 
     with sessions() as db:
         saved = db.scalars(select(StudyContent.id).where(StudyContent.user_id == owner_id)).all()

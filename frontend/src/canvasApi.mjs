@@ -1,10 +1,11 @@
-export function makeCanvasApi(base = 'http://localhost:8000', fetcher = fetch) {
+export function makeCanvasApi(base = 'http://localhost:8000', fetcher = fetch, mobileSession = null) {
   async function request(path, options = {}) {
+    const token=mobileSession?await mobileSession.connect():null;
     let response;
     try {
       response = await fetcher(`${base}${path}`, {
-      ...options, credentials: 'include', cache: 'no-store',
-      headers: { 'Content-Type': 'application/json', ...options.headers },
+      ...options, credentials: mobileSession?'omit':'include', cache: 'no-store',
+      headers: { 'Content-Type': 'application/json', ...(token?{Authorization:`Bearer ${token}`} : {}), ...options.headers },
       });
     } catch {
       throw new Error('Cannot reach the API. Check that the backend is running and this web address is allowed.');
@@ -13,13 +14,16 @@ export function makeCanvasApi(base = 'http://localhost:8000', fetcher = fetch) {
       const messages = { 401: 'Session expired. Reconnect to Canvas.', 403: 'Access unavailable.',
         404: 'This item is no longer available.', 503: 'Local backend is not configured.' };
       const error = new Error(messages[response.status] || `Request failed (${response.status}).`);
+      if(path.includes('/study-')){
+        try{const data=await response.json();if(typeof data.detail==='string')error.message=data.detail;}catch{}
+      }
       error.status = response.status;
       throw error;
     }
     return response.status === 204 ? null : response.json();
   }
   return {
-    connect: () => request('/api/v1/development/session', { method: 'POST' }),
+    connect: () => mobileSession?mobileSession.connect():request('/api/v1/development/session', { method: 'POST' }),
     courses: () => request('/api/v1/courses'),
     profile: () => request('/api/v1/me'),
     syncStatus: () => request('/api/v1/canvas/sync'),
@@ -33,6 +37,11 @@ export function makeCanvasApi(base = 'http://localhost:8000', fetcher = fetch) {
     modules: id => request(`/api/v1/courses/${id}/modules`),
     syllabus: id => request(`/api/v1/courses/${id}/syllabus`),
     grades: id => request(`/api/v1/courses/${id}/grades`),
+    studySources: id => request(`/api/v1/courses/${id}/study-sources`),
+    prepareStudySource: (course,file) => request(`/api/v1/courses/${course}/study-sources/${file}/prepare`,{method:'POST'}),
+    studyHistory: course => request(`/api/v1/courses/${course}/study-content`),
+    generateStudy: (course,body) => request(`/api/v1/courses/${course}/study-content`,{method:'POST',body:JSON.stringify(body)}),
+    submitStudyQuiz: (course,id,answers) => request(`/api/v1/courses/${course}/study-content/${id}/attempts`,{method:'POST',body:JSON.stringify({answers})}),
     moduleItems: (course,module) => request(`/api/v1/courses/${course}/modules/${module}/items`),
     moduleContent: (course,module,item) => request(`/api/v1/courses/${course}/modules/${module}/items/${item}/content`),
     files: course => request(`/api/v1/courses/${course}/files`),

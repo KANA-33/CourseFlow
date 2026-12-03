@@ -2,10 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import Feather from '@expo/vector-icons/Feather';
 import { gradeView, submissionLabel } from './grades.mjs';
-import { makeCanvasApi } from './canvasApi.mjs';
+import { api } from './api';
 
-const localHost=typeof window!=='undefined'&&['localhost','127.0.0.1'].includes(window.location?.hostname)?window.location.hostname:'localhost';
-const api=makeCanvasApi(process.env.EXPO_PUBLIC_API_URL || `http://${localHost}:8000`);
 
 const green = '#315F48', ink = '#253C31', muted = '#7C8677', line = '#E5E9DF';
 const fmt = n => !Number.isFinite(n) ? '—' : `${Number(n.toFixed(2))}%`;

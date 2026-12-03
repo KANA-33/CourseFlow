@@ -1,5 +1,11 @@
 # CourseFlow frontend
 
+AI Preview / Review / Practice quiz: see [AI study setup](../docs/AI_STUDY.md).
+
+Physical phone / Expo Go: see [mobile setup](../docs/MOBILE_EXPO_GO.md).
+Use `npx expo start --lan`. The phone connects automatically without a pairing code.
+The API address is detected from Expo; Canvas credentials stay server-side.
+
 From the repository root, install the frontend dependencies and start the Expo web preview.
 
 ```sh

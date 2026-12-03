@@ -5,16 +5,15 @@ import { StatusBar } from 'expo-status-bar';
 import Feather from '@expo/vector-icons/Feather';
 import CourseDetail from './src/CourseDetail';
 import CoursePicker from './src/CoursePicker';
+import StudyWorkspace from './src/StudyWorkspace';
 import { gradeQuiz, visibleTasks } from './src/model.mjs';
-import { makeCanvasApi } from './src/canvasApi.mjs';
+import { api } from './src/api';
 import { buildLiveData, calendarTasks, currentTermCourses, CURRENT_TERM } from './src/liveData.mjs';
 import { createAutoSync } from './src/autoSync.mjs';
 
 const C = { bg: '#F6F7F2', ink: '#253C31', green: '#315F48', muted: '#7C8677', line: '#E5E9DF', soft: '#E9EFDF' };
 const colors = { purple: ['#EFEAF8', '#8271A4'], blue: ['#E8EFF8', '#6284A9'], orange: ['#FAEDDC', '#A47E51'] };
 const INITIAL = { name: '', done: [] };
-const localHost = typeof window !== 'undefined' && ['localhost','127.0.0.1'].includes(window.location?.hostname) ? window.location.hostname : 'localhost';
-const api = makeCanvasApi(process.env.EXPO_PUBLIC_API_URL || `http://${localHost}:8000`);
 const dateLabel = date => date ? new Date(date + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : 'No due date';
 const shiftDate = (date, days) => {
   const value = new Date(date + 'T12:00:00'); value.setDate(value.getDate() + days);
@@ -293,49 +292,7 @@ function Workspace() {
     setTab('courses'); setMaterialWeeks(null); setStudyMaterialOrigin(true); setCourseSection('schedule'); setCourseOpen(true); top();
   }
   function study() {
-    if(!lesson && !assessment)return <>
-      <View style={s.studyCourseRow}><Pressable accessibilityRole="button" accessibilityLabel="Choose course" onPress={()=>setCoursePickerOpen(true)} style={s.studyCoursePicker}>
-        <Icon name="menu" size={20}/><Text numberOfLines={2} style={s.studyCourseCode}>{course?.code || 'Courses'}</Text><Text numberOfLines={1} style={s.studyCourseName}>{course?.short || ''}</Text>
-      </Pressable></View>
-      <View style={[s.card,s.padding]}><Text style={s.sectionTitle}>{mode==='preview'?'Preview':'Review'}</Text>
-        <Text style={s.caption}>{mode==='preview'?'No preview has been generated for this course.':'No review or practice quiz has been generated for this course.'}</Text>
-        <Button title={mode==='preview'?'Course materials':'Course schedule'} icon={mode==='preview'?'folder':'calendar'} disabled={!course} style={{marginTop:20}}
-          onPress={()=>{setTab('courses');setStudyMaterialOrigin(true);setCourseOpen(true);setCourseSection(mode==='preview'?'materials':'schedule');top();}}/>
-      </View>
-    </>;
-    if (quizOpen) return <>
-      <Pressable accessibilityRole="button" accessibilityLabel="Back to review" style={s.back} onPress={() => { setQuizOpen(false); top(); }}><Icon name="arrow-left" /><Text style={s.link}>Review</Text></Pressable>
-      <Title text="Practice quiz" caption={`For ${assessment.title} · ${course.code}`} />
-      {quiz()}
-    </>;
-    return <>
-      <View style={s.studyCourseRow}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Choose course" onPress={() => setCoursePickerOpen(true)} style={({ pressed }) => [s.studyCoursePicker, pressed && { opacity: .55 }]}>
-          <Icon name="menu" size={20} /><Text style={s.studyCourseCode}>{course.code}</Text><Text numberOfLines={1} style={s.studyCourseName}>{course.short}</Text>
-        </Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel={mode === 'preview' ? 'Choose lesson' : 'Choose assessment'} style={s.inlineLesson} onPress={() => setSheet({ type: mode === 'preview' ? 'lessons' : 'assessments' })}>
-          <Text numberOfLines={1} style={[s.inlineLessonText, { maxWidth: 130 }]}>{mode === 'preview' ? `Lecture ${lesson.number}` : assessment.title}</Text><Icon name="chevron-down" size={14} />
-        </Pressable>
-      </View>
-      <View style={s.studyDateRow}><Icon name="calendar" size={12} color={C.muted} /><Text style={s.studyDateText}>{mode === 'preview' ? 'Due · ' + lessonTiming(lesson) : 'Due ' + dateLabel(assessment.due)}</Text></View>
-      {mode === 'preview' ? <>
-        <View style={[s.card, s.padding]}><Pressable accessibilityRole="button" accessibilityLabel="Open lesson materials" onPress={() => openStudyMaterials([lesson.id])}><Text style={s.sectionTitle}>{lesson.title}</Text></Pressable>
-          {lesson.preview.map((p,i) => <View key={p} style={s.point}><Text style={s.pointNumber}>{i+1}</Text><Text style={s.pointText}>{p}</Text></View>)}
-
-          <Button title="Course materials" icon="folder" style={{marginTop:20}} primary onPress={() => openStudyMaterials([lesson.id])} />
-        </View>
-        <View style={s.sectionLine}><Text style={s.sectionTitle}>Extra resources</Text></View>
-        <Pressable accessibilityRole="link" accessibilityLabel={`Search videos: ${lesson.resource}`} style={s.resource} onPress={() => Linking.openURL(lesson.url).catch(() => notify('Could not open this link.'))}>
-          <Icon name="play-circle" /><View style={{flex:1}}><Text style={s.rowTitle}>{lesson.resource}</Text><Text style={s.caption}>YouTube · Topic search</Text></View><Icon name="external-link" size={16} />
-        </Pressable>
-      </> : <View style={[s.card,s.padding]}>
-        <Text style={s.sectionTitle}>{assessment.title}</Text>
-        {assessment.lessonIds.map(id => <Text key={id} style={s.notePoint}>{getLesson(id).title}</Text>)}
-        <Button title="Course schedule" icon="calendar" onPress={openReviewSchedule} style={{marginTop:20,marginBottom:12}} />
-        <Button title="Take quiz" primary icon="arrow-right" onPress={() => { resetQuiz(); setQuizOpen(true); top(); }} />
-        {quizResults[assessment.id] && <Text style={[s.caption,{textAlign:'center',marginTop:12}]}>{quizResults[assessment.id].correct} correct · {quizResults[assessment.id].total-quizResults[assessment.id].correct} wrong</Text>}
-      </View>}
-    </>;
+    return <StudyWorkspace key={course?.id || 'empty'} course={course} mode={mode} onChooseCourse={()=>setCoursePickerOpen(true)}/>;
   }
   function quiz() {
     if (submitted) return <>
@@ -420,7 +377,7 @@ function Workspace() {
         {lessonId === l.id && <Icon name="check" size={17} />}
       </Pressable>)}</>;
     return <><Text style={s.sheetTitle}>CourseFlow</Text><Text style={s.sheetText}>Connected to your synced Canvas courses and assignments.</Text>
-      <Text style={s.feedbackText}>Course materials, syllabus and visible grades are loaded from Canvas. AI study content is not available yet. Personal task completion does not submit assignments to Canvas.</Text></>;
+      <Text style={s.feedbackText}>Course materials, syllabus and visible grades are loaded from Canvas. Study generates previews, reviews and practice quizzes from your documents. Personal task completion does not submit assignments to Canvas.</Text></>;
   }
 
   return <SafeAreaView style={s.safe} edges={['top', 'left', 'right']}><StatusBar style="dark" />
@@ -444,7 +401,8 @@ function Workspace() {
     </View>}
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" contentContainerStyle={[s.content, courseOpen && s.courseContent]} showsVerticalScrollIndicator={false}>
-        {!!connectionError&&<View accessibilityRole="alert" style={{marginBottom:16}}><Text style={s.caption}>{connectionError}</Text><Button title="Reconnect" onPress={reload}/></View>}
+        {!!connectionError&&<View accessibilityRole="alert" style={{marginBottom:16}}><Text style={s.caption}>{connectionError}</Text>
+          <Button title="Reconnect" onPress={reload}/></View>}
         {!loaded ? <Text style={s.empty}>{refreshing?'Loading Canvas data…':'Canvas data unavailable.'}</Text> : tab === 'todo' ? todo() : tab === 'courses' ? courses() : tab === 'study' ? study() : profile()}
       </ScrollView>
     </KeyboardAvoidingView>

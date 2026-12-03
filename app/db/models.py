@@ -130,7 +130,7 @@ class DocumentChunk(Base):
     chunk_text: Mapped[str] = mapped_column(Text)
     source_page: Mapped[int | None] = mapped_column(Integer)
     vector_ref: Mapped[str | None] = mapped_column(String(255))
-    embedding: Mapped[list[float] | None] = mapped_column(Vector(1536).with_variant(JSON(), "sqlite"))
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(1536).with_variant(JSON(none_as_null=True), "sqlite"))
 
 
 class QuizAttempt(Base):
