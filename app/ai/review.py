@@ -86,6 +86,10 @@ DRAFT_TYPES = {"preview": PreviewDraft, "review": ReviewDraft, "quiz": QuizDraft
 GenerateReview = Callable[[str, list[ReviewSource]], object]
 
 
+class ReviewSourceUnavailable(LookupError):
+    """The file or its indexed text cannot be used in this scope."""
+
+
 def create_review(
     db: Session,
     *,
@@ -114,7 +118,7 @@ def create_review(
         )
     )
     if course_file is None:
-        raise LookupError("No authorized, imported course file was found.")
+        raise ReviewSourceUnavailable("No authorized, imported course file was found.")
 
     topic = topic.strip()
     if not topic:
@@ -130,7 +134,7 @@ def create_review(
         query_embedding=vectors[0],
     )
     if not chunks:
-        raise LookupError("No indexed source chunks were found.")
+        raise ReviewSourceUnavailable("No indexed source chunks were found.")
 
     sources: list[ReviewSource] = [
         {"chunk_id": chunk.id, "text": chunk.chunk_text} for chunk in chunks
@@ -170,10 +174,10 @@ def get_review(
     user_id: int,
     course_id: int,
     authorized_file_ids: Collection[int],
-    content_type: ContentType = "review",
+    content_type: ContentType | None = "review",
 ) -> StudyContent | None:
-    """Read the user's saved review while the source file remains accessible."""
-    return db.scalar(
+    """Read the user's saved content while the source file remains accessible."""
+    query = (
         select(StudyContent)
         .join(CourseFile, CourseFile.id == StudyContent.source_file_id)
         .join(Enrollment, Enrollment.course_id == StudyContent.course_id)
@@ -181,12 +185,14 @@ def get_review(
             StudyContent.id == review_id,
             StudyContent.user_id == user_id,
             StudyContent.course_id == course_id,
-            StudyContent.content_type == content_type,
             Enrollment.user_id == user_id,
             CourseFile.course_id == course_id,
             CourseFile.id.in_(authorized_file_ids),
         )
     )
+    if content_type is not None:
+        query = query.where(StudyContent.content_type == content_type)
+    return db.scalar(query)
 
 
 def get_quiz_questions(
