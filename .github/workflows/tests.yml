@@ -45,4 +45,4 @@ jobs:
           python -m alembic upgrade head
           python -m alembic check
       - name: Run PostgreSQL integration tests
-        run: python -m pytest -q tests/integration
+        run: python -m pytest -q tests/integration tests/test_backend_integration.py
