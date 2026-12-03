@@ -21,6 +21,8 @@ bearer = HTTPBearer(auto_error=False)
 
 
 def development_user(request: Request, credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
+    if credentials is None and not request.cookies.get(COOKIE):
+        raise HTTPException(401, "Authentication required", headers={"WWW-Authenticate": "Bearer"})
     settings = get_settings()
     expected = settings.development_api_token
     if settings.app_env != "development" or expected is None or len(expected.get_secret_value()) < 32 or not settings.development_user_id:

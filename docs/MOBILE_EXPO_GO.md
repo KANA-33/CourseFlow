@@ -1,9 +1,7 @@
 # Expo Go on a physical phone
 
-This is a single-account local-network development demo with automatic connection.
-No pairing code or phone login is required. Any native client on the same private
-network can start a session for the configured demo account while enabled.
-Canvas credentials remain server-side. This is not a production login.
+This is a single-account development demo for a trusted local network. Each
+phone needs a one-time pairing code. Canvas credentials remain server-side.
 
 ## Configure and start
 
@@ -25,8 +23,12 @@ npx expo start --lan
 
 Connect the phone and computer to the same Wi-Fi and Expo account. Scan the Expo
 QR code and allow local-network access for Expo Go. The app discovers the computer
-address from Expo and connects automatically, including after a full restart.
-An in-memory one-hour session renews automatically. No secrets are bundled in Expo.
+address from Expo. Enter the code printed by the backend setup command and tap
+**Pair phone**. The code expires after ten minutes and can only be used once.
+The one-hour session renews while the app is active. If the app restarts or the
+session expires while idle, run the setup command again to issue a new code.
+Pairing and session requests use HTTP, so use a trusted Wi-Fi network or a
+personal hotspot.
 The existing web localhost cookie flow remains unchanged.
 
 Keep the database, API and Expo running. Firewall rules or campus Wi-Fi isolation

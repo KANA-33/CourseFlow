@@ -6,6 +6,8 @@ from typing import Annotated
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.api.coursework import DB, Identity
 from app.api.course_content import authorized_canvas, require_unlocked
@@ -26,14 +28,36 @@ router=APIRouter(prefix='/api/v1/courses/{course_id}/study-sources',tags=['study
 def sources(course_id:int,db:DB,user_id:Identity):
     with authorized_canvas(db,user_id,course_id) as (client,course):
         remote=accessible_files(client,course)
-    result=[]
+    if not remote:
+        return []
+
+    files = {
+        str(file["id"]): file.get("filename") or file["display_name"]
+        for file in remote
+    }
+    insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
+    statement = insert(CourseFile).on_conflict_do_nothing(
+        index_elements=[CourseFile.course_id, CourseFile.canvas_file_id]
+    )
+    db.execute(statement, [
+        {"course_id": course_id, "canvas_file_id": file_id, "filename": files[file_id]}
+        for file_id in sorted(files)
+    ])
+    rows = {
+        row.canvas_file_id: row
+        for row in db.scalars(select(CourseFile).where(
+            CourseFile.course_id == course_id, CourseFile.canvas_file_id.in_(files)
+        ))
+    }
+    result = []
     for file in remote:
-        row=db.scalar(select(CourseFile).where(CourseFile.course_id==course_id,CourseFile.canvas_file_id==str(file['id'])))
-        if row is None:
-            row=CourseFile(course_id=course_id,canvas_file_id=str(file['id']),filename=file.get('filename') or file['display_name'],parse_status='pending')
-            db.add(row);db.flush()
-        result.append({'id':row.id,'title':file.get('display_name') or row.filename,'status':row.parse_status,
-                       'open_url':f'{client.origin}/courses/{course.canvas_course_id}/files/{int(file["id"])}'})
+        row = rows[str(file["id"])]
+        result.append({
+            "id": row.id,
+            "title": file.get("display_name") or row.filename,
+            "status": row.parse_status,
+            "open_url": f'{client.origin}/courses/{course.canvas_course_id}/files/{int(file["id"])}',
+        })
     db.commit()
     return result
 
