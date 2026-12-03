@@ -1,0 +1,451 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { BackHandler, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import Feather from '@expo/vector-icons/Feather';
+import { DATA as D } from './src/data';
+import CourseDetail from './src/CourseDetail';
+import CoursePicker from './src/CoursePicker';
+import { gradeQuiz, visibleTasks } from './src/model.mjs';
+
+const C = { bg: '#F6F7F2', ink: '#253C31', green: '#315F48', muted: '#7C8677', line: '#E5E9DF', soft: '#E9EFDF' };
+const colors = { purple: ['#EFEAF8', '#8271A4'], blue: ['#E8EFF8', '#6284A9'], orange: ['#FAEDDC', '#A47E51'] };
+const KEY = 'courseflow-native-demo-v1';
+const INITIAL = { name: 'Peiang Yu', done: [] };
+const getCourse = id => D.courses.find(c => c.id === id);
+const getLesson = id => D.lessons.find(l => l.id === id);
+const dateLabel = date => new Date(date + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+function lessonTiming(lesson) {
+  const week = D.weeks.find(w => w.course === lesson.course && w.start <= lesson.date && w.end >= lesson.date);
+  const date = new Date(lesson.date + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+  return [week ? `Week ${week.number}` : null, date].filter(Boolean).join(' · ');
+}
+const shiftDate = (date, days) => {
+  const value = new Date(date + 'T12:00:00'); value.setDate(value.getDate() + days);
+  return `${value.getFullYear()}-${String(value.getMonth()+1).padStart(2,'0')}-${String(value.getDate()).padStart(2,'0')}`;
+};
+const weekStart = date => shiftDate(date, -((new Date(date + 'T12:00:00').getDay()+6)%7));
+const taskColor = type => ({ Preview: '#527E60', Review: '#8B73AC', 'Exam prep': '#8B73AC', Assignment: '#5C83AC', Exam: '#C28A47', Presentation: '#C28A47' })[type] || C.green;
+const Icon = ({ name, color = C.green, size = 18 }) => <Feather name={name} size={size} color={color} />;
+
+function Button({ title, onPress, primary, icon, disabled, style }) {
+  return <Pressable accessibilityRole="button" accessibilityLabel={title} disabled={disabled} onPress={onPress}
+    style={({ pressed }) => [s.button, primary && s.primary, style, (pressed || disabled) && { opacity: .55 }]}>
+    <Text style={[s.buttonText, primary && { color: 'white' }]}>{title}</Text>
+    {icon && <Icon name={icon} size={16} color={primary ? 'white' : C.green} />}
+  </Pressable>;
+}
+function Chip({ title, active, onPress }) {
+  return <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityState={{ selected: active }}
+    onPress={onPress} style={[s.chip, active && s.chipActive]}>
+    <Text style={[s.chipText, active && { color: C.green, fontWeight: '600' }]}>{title}</Text>
+  </Pressable>;
+}
+function Tag({ course }) {
+  return <View style={[s.tag, { backgroundColor: colors[course.color][0] }]}>
+    <Text style={[s.tagText, { color: colors[course.color][1] }]}>{course.code}</Text>
+  </View>;
+}
+function Title({ text, caption, action }) {
+  return <View style={s.titleRow}><View style={{ flex: 1 }}><Text accessibilityRole="header" style={s.title}>{text}</Text>
+    {caption && <Text style={s.caption}>{caption}</Text>}</View>{action}</View>;
+}
+
+function Workspace() {
+  const insets = useSafeAreaInsets();
+  const bottomSpacing = Math.max(insets.bottom - 20, 6);
+  const [tab, setTab] = useState('todo');
+  const [courseId, setCourseId] = useState('cs');
+  const [coursePickerOpen, setCoursePickerOpen] = useState(false);
+  const [courseOpen, setCourseOpen] = useState(false);
+  const [courseSection, setCourseSection] = useState('overview');
+  const [lessonId, setLessonId] = useState('cs9');
+  const [mode, setMode] = useState('preview');
+  const [reviewId, setReviewId] = useState('cs-review0');
+  const [quizOpen, setQuizOpen] = useState(false);
+  const [quizResults, setQuizResults] = useState({});
+  const [materialWeeks, setMaterialWeeks] = useState(null);
+  const [studyMaterialOrigin, setStudyMaterialOrigin] = useState(false);
+  const [filter, setFilter] = useState('all');
+  const [selectedDate, setSelectedDate] = useState(D.today);
+  const [calendarWeek, setCalendarWeek] = useState(weekStart(D.today));
+  const [prefs, setPrefs] = useState(INITIAL);
+  const [name, setName] = useState(INITIAL.name);
+  const [loaded, setLoaded] = useState(false);
+  const [answers, setAnswers] = useState({});
+  const [question, setQuestion] = useState(0);
+  const [submitted, setSubmitted] = useState(false);
+  const [expanded, setExpanded] = useState(null);
+  const [sheet, setSheet] = useState(null);
+  const [notice, setNotice] = useState('');
+  const scroll = useRef(null), timer = useRef(null);
+  const course = getCourse(courseId), lesson = getLesson(lessonId);
+  const assessment = D.reviewAssessments.find(a => a.id === reviewId && a.course === courseId) || D.reviewAssessments.find(a => a.course === courseId);
+  const qs = getLesson(assessment.quizLesson).quiz;
+  const notify = text => { setNotice(text); clearTimeout(timer.current); timer.current = setTimeout(() => setNotice(''), 2400); };
+  const top = () => scroll.current?.scrollTo({ y: 0, animated: false });
+
+  useEffect(() => {
+    let active = true;
+    AsyncStorage.getItem(KEY).then(raw => {
+      if (!active) return;
+      try {
+        const p = JSON.parse(raw);
+        if (p && typeof p.name === 'string' && p.name.trim() && Array.isArray(p.done)) {
+          const next = { name: p.name.slice(0, 60), done: p.done.filter(id => D.tasks.some(t => t.id === id)) };
+          setPrefs(next); setName(next.name);
+        }
+      } catch {}
+    }).catch(() => { if (active) notify('Progress will last this session.'); })
+      .finally(() => { if (active) setLoaded(true); });
+    return () => { active = false; clearTimeout(timer.current); };
+  }, []);
+  useEffect(() => {
+    if (loaded) AsyncStorage.setItem(KEY, JSON.stringify(prefs)).catch(() => notify('Could not save progress.'));
+  }, [prefs, loaded]);
+  useEffect(() => {
+    const handler = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (sheet) { setSheet(null); return true; }
+      if (courseOpen && studyMaterialOrigin) { setCourseOpen(false); setStudyMaterialOrigin(false); setTab('study'); top(); return true; }
+      if (quizOpen) { setQuizOpen(false); top(); return true; }
+      if (courseOpen) {
+        if (courseSection !== 'overview') setCourseSection('overview');
+        else setCourseOpen(false);
+        top(); return true;
+      }
+      if (mode === 'exam' && tab === 'study') { setMode('review'); return true; }
+      if (tab !== 'todo') { setTab('todo'); return true; }
+      return false;
+    });
+    return () => handler.remove();
+  }, [sheet, courseOpen, courseSection, mode, tab, quizOpen, studyMaterialOrigin]);
+
+  function resetQuiz() { setAnswers({}); setQuestion(0); setSubmitted(false); setExpanded(null); }
+  function navigate(next) { setQuizOpen(false); setStudyMaterialOrigin(false); setMaterialWeeks(null); setCoursePickerOpen(false); setTab(next); setCourseOpen(false); setCourseSection('overview'); top(); }
+  function courseBack() {
+    if (studyMaterialOrigin) { setCourseOpen(false); setStudyMaterialOrigin(false); setTab('study'); top(); return; }
+    if (courseSection !== 'overview') setCourseSection('overview');
+    else setCourseOpen(false);
+    top();
+  }
+  function selectLesson(id) {
+    if (id !== lessonId) resetQuiz();
+    setLessonId(id); setCourseId(getLesson(id).course); setSheet(null); top();
+  }
+  function openStudy(id, nextMode = 'review') {
+    selectLesson(id); navigate('study'); setMode(nextMode === 'preview' ? 'preview' : 'review');
+    const target = D.reviewAssessments.find(a => a.course === getLesson(id).course && a.lessonIds.includes(id));
+    if (target) setReviewId(target.id);
+    setQuizOpen(nextMode === 'quiz');
+  }
+  function openCourse(id) { setStudyMaterialOrigin(false); setMaterialWeeks(null); selectLesson(D.lessons.find(l => l.course === id).id); if (mode === 'exam') setMode('review'); setCourseSection('overview'); setCourseOpen(true); setTab('courses'); setSheet(null); top(); }
+  function toggle(id) {
+    setPrefs(p => ({ ...p, done: p.done.includes(id) ? p.done.filter(x => x !== id) : [...p.done, id] }));
+  }
+  const tasks = visibleTasks(D.tasks, { filter, status: 'active', done: prefs.done, sort: 'due', today: D.today, date: selectedDate });
+  const calendarDays = Array.from({ length: 7 }, (_, i) => shiftDate(calendarWeek, i));
+
+  function calendar() {
+    return <View style={s.calendar}>
+      <View style={s.calendarMonthRow}>
+        <Text style={s.calendarMonth}>{new Date(calendarWeek+'T12:00:00').toLocaleDateString('en-US',{month:'long',year:'numeric'})}</Text>
+        <Pressable accessibilityRole="button" accessibilityLabel="Today" onPress={() => { setSelectedDate(D.today); setCalendarWeek(weekStart(D.today)); top(); }} style={s.todayButton}><Text style={s.link}>Today</Text></Pressable>
+        {[-1,1].map(direction => <Pressable key={direction} accessibilityRole="button" accessibilityLabel={direction < 0 ? 'Previous week' : 'Next week'} style={s.calendarArrow} onPress={() => { const next=shiftDate(calendarWeek,direction*7); setCalendarWeek(next); setSelectedDate(shiftDate(selectedDate,direction*7)); top(); }}><Icon name={direction < 0 ? 'chevron-left' : 'chevron-right'} size={19} /></Pressable>)}
+      </View>
+      <View style={s.calendarDays}>{calendarDays.map(date => {
+        const active=date===selectedDate;
+        return <Pressable accessibilityRole="button" accessibilityLabel={new Date(date+'T12:00:00').toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric'})} accessibilityState={{selected:active}} key={date} style={[s.calendarDay,active&&s.calendarDayActive]} onPress={() => { setSelectedDate(date); top(); }}>
+          <Text style={[s.calendarWeekday,active&&s.calendarSelectedText]}>{new Date(date+'T12:00:00').toLocaleDateString('en-US',{weekday:'short'})}</Text>
+          <Text style={[s.calendarNumber,active&&s.calendarSelectedText]}>{Number(date.slice(-2))}</Text>
+          <View style={[s.calendarDot,{backgroundColor:D.tasks.some(t => t.plannedDate===date&&!prefs.done.includes(t.id)&&(filter==='all'||t.course===filter)) ? active?'white':C.green : 'transparent'}]} />
+        </Pressable>;
+      })}</View>
+    </View>;
+  }
+  function todo() {
+    return <>
+      <View style={[s.rowBetween,{marginBottom:18}]}>
+        <View><Text accessibilityRole="header" style={s.title}>{selectedDate===D.today?'Today':dateLabel(selectedDate)}</Text><Text style={s.caption}>{new Date(selectedDate+'T12:00:00').toLocaleDateString('en-US',{weekday:'long'})}</Text></View>
+        <Pressable accessibilityRole="button" accessibilityLabel="Filter to-do courses" style={s.courseFilter} onPress={() => setSheet({type:'todo-courses'})}><Icon name="sliders" size={15} /><Text style={s.buttonText}>{filter==='all'?'All courses':getCourse(filter).code}</Text></Pressable>
+      </View>
+      <View style={{gap:12}}>{tasks.length ? tasks.map(t => <View key={t.id} style={[s.dayTask,{borderLeftColor:taskColor(t.type)}]}>
+        <Pressable accessibilityRole="checkbox" accessibilityLabel={`Complete ${t.title}`} accessibilityState={{checked:prefs.done.includes(t.id),disabled:!loaded}} disabled={!loaded} onPress={() => toggle(t.id)} style={s.checkTouch}>
+          <View style={[s.checkbox,prefs.done.includes(t.id)&&s.checked]}>{prefs.done.includes(t.id)&&<Icon name="check" size={12} color="white" />}</View>
+        </Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel={t.title} onPress={() => setSheet({type:'task',task:t})} style={s.taskText}>
+          <View style={[s.rowBetween,{marginBottom:5}]}><Text style={[s.dayTaskType,{color:taskColor(t.type)}]}>{t.type==='Exam prep'?'Review':t.type}</Text><Tag course={getCourse(t.course)} /></View>
+          <Text style={[s.dayTaskTitle,prefs.done.includes(t.id)&&s.strike]}>{t.title}</Text>
+          <View style={s.meta}><Icon name="clock" size={12} color={C.muted} /><Text style={s.dayDue}>Due {dateLabel(t.due)} · {t.dueTime}</Text></View>
+        </Pressable>
+      </View>) : <Text style={s.empty}>No tasks left for this day.</Text>}</View>
+    </>;
+  }
+  function courses() {
+    if (!courseOpen) return <><Title text="Courses" caption={`${D.semester} · ${D.courses.length} courses`} /><View style={s.courseList}>{D.courses.map(c =>
+      <Pressable accessibilityRole="button" accessibilityLabel={`Open ${c.short}`} onPress={() => openCourse(c.id)} key={c.id} style={({ pressed }) => [s.card, s.courseRow, pressed && s.coursePressed]}>
+        <View style={[s.courseIcon, { backgroundColor: colors[c.color][0] }]}><Icon name="book-open" size={27} color={colors[c.color][1]} /></View>
+        <View style={{ flex: 1 }}><Text style={s.courseCode}>{c.code}</Text><Text style={s.courseName}>{c.short}</Text></View>
+        <Icon name="chevron-right" size={17} color={C.muted} />
+      </Pressable>)}</View></>;
+    return <CourseDetail key={course.id} course={course} section={courseSection}
+      focusWeeks={materialWeeks} onFocusWeek={y => scroll.current?.scrollTo({ y, animated: false })}
+      onSection={section => { setCourseSection(section); top(); }}
+      onMaterial={material => setSheet({ type: 'material', material })} />;
+  }
+  function openStudyMaterials(ids) {
+    const weeks = [...new Set(D.materials.filter(m => ids.includes(m.lesson)).map(m => m.week))];
+    setTab('courses'); setMaterialWeeks(weeks); setStudyMaterialOrigin(true); setCourseSection('materials'); setCourseOpen(true); top();
+  }
+  function openReviewSchedule() {
+    setTab('courses'); setMaterialWeeks(null); setStudyMaterialOrigin(true); setCourseSection('schedule'); setCourseOpen(true); top();
+  }
+  function study() {
+    if (quizOpen) return <>
+      <Pressable accessibilityRole="button" accessibilityLabel="Back to review" style={s.back} onPress={() => { setQuizOpen(false); top(); }}><Icon name="arrow-left" /><Text style={s.link}>Review</Text></Pressable>
+      <Title text="Practice quiz" caption={`For ${assessment.title} · ${course.code}`} />
+      {quiz()}
+    </>;
+    return <>
+      <View style={s.studyCourseRow}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Choose course" onPress={() => setCoursePickerOpen(true)} style={({ pressed }) => [s.studyCoursePicker, pressed && { opacity: .55 }]}>
+          <Icon name="menu" size={20} /><Text style={s.studyCourseCode}>{course.code}</Text><Text numberOfLines={1} style={s.studyCourseName}>{course.short}</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel={mode === 'preview' ? 'Choose lesson' : 'Choose assessment'} style={s.inlineLesson} onPress={() => setSheet({ type: mode === 'preview' ? 'lessons' : 'assessments' })}>
+          <Text numberOfLines={1} style={[s.inlineLessonText, { maxWidth: 130 }]}>{mode === 'preview' ? `Lecture ${lesson.number}` : assessment.title}</Text><Icon name="chevron-down" size={14} />
+        </Pressable>
+      </View>
+      <View style={s.studyDateRow}><Icon name="calendar" size={12} color={C.muted} /><Text style={s.studyDateText}>{mode === 'preview' ? 'Due · ' + lessonTiming(lesson) : 'Due ' + dateLabel(assessment.due)}</Text></View>
+      {mode === 'preview' ? <>
+        <View style={[s.card, s.padding]}><Pressable accessibilityRole="button" accessibilityLabel="Open lesson materials" onPress={() => openStudyMaterials([lesson.id])}><Text style={s.sectionTitle}>{lesson.title}</Text></Pressable>
+          {lesson.preview.map((p,i) => <View key={p} style={s.point}><Text style={s.pointNumber}>{i+1}</Text><Text style={s.pointText}>{p}</Text></View>)}
+
+          <Button title="Course materials" icon="folder" style={{marginTop:20}} primary onPress={() => openStudyMaterials([lesson.id])} />
+        </View>
+        <View style={s.sectionLine}><Text style={s.sectionTitle}>Extra resources</Text></View>
+        <Pressable accessibilityRole="link" accessibilityLabel={`Search videos: ${lesson.resource}`} style={s.resource} onPress={() => Linking.openURL(lesson.url).catch(() => notify('Could not open this link.'))}>
+          <Icon name="play-circle" /><View style={{flex:1}}><Text style={s.rowTitle}>{lesson.resource}</Text><Text style={s.caption}>YouTube · Topic search</Text></View><Icon name="external-link" size={16} />
+        </Pressable>
+      </> : <View style={[s.card,s.padding]}>
+        <Text style={s.sectionTitle}>{assessment.title}</Text>
+        {assessment.lessonIds.map(id => <Text key={id} style={s.notePoint}>{getLesson(id).title}</Text>)}
+        <Button title="Course schedule" icon="calendar" onPress={openReviewSchedule} style={{marginTop:20,marginBottom:12}} />
+        <Button title="Take quiz" primary icon="arrow-right" onPress={() => { resetQuiz(); setQuizOpen(true); top(); }} />
+        {quizResults[assessment.id] && <Text style={[s.caption,{textAlign:'center',marginTop:12}]}>{quizResults[assessment.id].correct} correct · {quizResults[assessment.id].total-quizResults[assessment.id].correct} wrong</Text>}
+      </View>}
+    </>;
+  }
+  function quiz() {
+    if (submitted) return <>
+      <View style={s.result}><Text style={s.small}>RESULT</Text><Text style={s.score}>{gradeQuiz(qs, answers)} / {qs.length}</Text></View>
+      <View style={s.card}>{qs.map((q, i) => <View key={q.q}>
+        <Pressable accessibilityRole="button" accessibilityLabel={`Question ${i + 1} feedback`} style={s.listRow} onPress={() => setExpanded(expanded === i ? null : i)}>
+          <Icon name={answers[i] === q.answer ? 'check-circle' : 'x-circle'} color={answers[i] === q.answer ? C.green : '#B78061'} />
+          <View style={{ flex: 1 }}><Text style={s.rowTitle}>Question {i + 1}</Text><Text style={s.caption}>{answers[i] === q.answer ? 'Correct' : 'Review answer'}</Text></View>
+          <Icon name={expanded === i ? 'chevron-up' : 'chevron-down'} size={16} />
+        </Pressable>{expanded === i && <View style={s.feedback}><Text style={[s.pointText, { flex: 0 }]}>{q.q}</Text>
+          <Text style={s.answer}>Answer: {q.options[q.answer]}</Text><Text style={s.feedbackText}>{q.why}</Text>
+        </View>}
+      </View>)}</View>
+      <View style={[s.inline, { marginTop: 18 }]}><Button title="Review notes" onPress={() => { setQuizOpen(false); setMode('review'); top(); }} style={{ flex: 1 }} />
+        <Button title="Try again" primary onPress={() => { resetQuiz(); top(); }} style={{ flex: 1 }} /></View>
+    </>;
+    const q = qs[question];
+    return <View style={[s.card, s.padding]}>
+      <View style={s.rowBetween}><Text style={s.small}>QUESTION {question + 1} / {qs.length}</Text><Text style={s.small}>{Object.keys(answers).length} answered</Text></View>
+      <Text style={s.question}>{q.q}</Text>
+      {q.options.map((option, i) => <Pressable accessibilityRole="radio" accessibilityLabel={option} accessibilityState={{ checked: answers[question] === i }}
+        onPress={() => setAnswers(a => ({ ...a, [question]: i }))} key={option} style={[s.option, answers[question] === i && s.selectedOption]}>
+        <View style={[s.radio, answers[question] === i && { borderColor: C.green }]}>{answers[question] === i && <View style={s.radioDot} />}</View>
+        <Text style={s.optionText}>{option}</Text>
+      </Pressable>)}
+      <View style={[s.inline, { marginTop: 22 }]}>
+        {question > 0 && <Button title="Back" onPress={() => setQuestion(q => q - 1)} style={{ flex: 1 }} />}
+        <Button title={question === qs.length - 1 ? 'Submit' : 'Next'} primary icon="arrow-right" style={{ flex: 1 }}
+          onPress={() => {
+            if (answers[question] === undefined) { notify('Choose an answer first.'); return; }
+            if (question < qs.length - 1) { setQuestion(q => q + 1); return; }
+            if (Object.keys(answers).length !== qs.length) { notify('Answer every question.'); return; }
+            setQuizResults(r => ({...r, [assessment.id]: {correct: gradeQuiz(qs, answers), total: qs.length}}));
+            setSubmitted(true); setExpanded(qs.findIndex((q, i) => answers[i] !== q.answer)); top();
+          }} />
+      </View>
+    </View>;
+  }
+  function profile() {
+    return <><Title text="Profile" /><View style={[s.card, s.padding]}>
+      <Text style={s.label}>Name</Text><TextInput accessibilityLabel="Your name" style={s.input} value={name} onChangeText={setName} maxLength={60} returnKeyType="done" />
+      <Button title="Save" primary disabled={!loaded} onPress={() => {
+        if (!name.trim()) { notify('Enter your name.'); return; }
+        setPrefs(p => ({ ...p, name: name.trim() })); notify('Saved.');
+      }} />
+    </View><View style={[s.card, { marginTop: 18 }]}><View style={s.listRow}><Icon name="link" /><Text style={[s.rowTitle, { flex: 1 }]}>Canvas</Text><Text style={s.small}>Not connected</Text></View>
+      <Pressable accessibilityRole="button" accessibilityLabel="About demo" style={s.listRow} onPress={() => setSheet({ type: 'about' })}>
+        <Icon name="info" /><Text style={[s.rowTitle, { flex: 1 }]}>About demo</Text><Icon name="chevron-right" size={16} />
+      </Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel="Reset demo" style={s.listRow} onPress={() => setSheet({ type: 'reset' })}>
+        <Icon name="rotate-ccw" /><Text style={s.rowTitle}>Reset demo</Text>
+      </Pressable></View></>;
+  }
+  function sheetContent() {
+    if (!sheet) return null;
+    if (sheet.type === 'task') {
+      const t = sheet.task;
+      return <><Tag course={getCourse(t.course)} /><Text style={s.sheetTitle}>{t.title}</Text><Text style={s.caption}>{t.type} · {dateLabel(t.due)} {t.dueTime} · {t.effort < 1 ? t.effort * 60 + ' min' : t.effort + ' hours'}</Text>
+        <Text style={s.sheetText}>{t.reason}</Text><Button primary title={t.mode === 'exam' ? 'Open exam plan' : t.mode ? `Open ${t.mode}` : 'View course materials'} icon="arrow-right"
+          onPress={() => t.mode ? openStudy(t.lesson, t.mode) : openCourse(t.course)} /></>;
+    }
+    if (sheet.type === 'material') {
+      const m = sheet.material;
+      return <><Text style={s.small}>{dateLabel(m.date)} · {m.kind}</Text><Text style={s.sheetTitle}>{m.title}</Text>
+        {m.points.map(p => <Text key={p} style={s.notePoint}>•  {p}</Text>)}
+        {m.lesson && <Button primary title="Study this lesson" icon="arrow-right" style={{ marginTop: 20 }} onPress={() => openStudy(m.lesson)} />}
+      </>;
+    }
+    if (sheet.type === 'todo-courses') return <><Text style={s.sheetTitle}>Choose course</Text>{[{id:'all',code:'All courses'},...D.courses].map(c => <Pressable key={c.id} accessibilityRole="button" accessibilityLabel={`Filter ${c.code}`} style={s.lessonChoice} onPress={() => { setFilter(c.id); setSheet(null); }}><View style={{flex:1}}><Text style={s.rowTitle}>{c.code}</Text>{c.name&&<Text style={s.caption}>{c.name}</Text>}</View>{filter===c.id&&<Icon name="check" />}</Pressable>)}</>;
+    if (sheet.type === 'assessments') return <><Text style={s.sheetTitle}>Choose exam or quiz</Text>{D.reviewAssessments.filter(a => a.course === courseId).map(a => <Pressable key={a.id} accessibilityRole="button" accessibilityLabel={a.title} style={s.lessonChoice} onPress={() => { setReviewId(a.id); resetQuiz(); setSheet(null); }}><View style={{flex:1}}><Text style={s.rowTitle}>{a.title}</Text><Text style={s.caption}>Due {dateLabel(a.due)}</Text></View>{assessment.id === a.id && <Icon name="check" />}</Pressable>)}</>;
+    if (sheet.type === 'lessons') return <><Text style={s.sheetTitle}>Choose lesson</Text>{D.lessons.filter(l => l.course === courseId).map(l =>
+      <Pressable accessibilityRole="button" accessibilityLabel={l.title} onPress={() => selectLesson(l.id)} key={l.id} style={s.lessonChoice}>
+        <View style={{ flex: 1 }}><Text style={s.rowTitle}>{l.title}</Text><Text style={s.caption}>Lecture {l.number} · {lessonTiming(l)}</Text></View>
+        {lessonId === l.id && <Icon name="check" size={17} />}
+      </Pressable>)}</>;
+    if (sheet.type === 'reset') return <><Text style={s.sheetTitle}>Reset demo?</Text><Text style={s.sheetText}>Clear saved tasks, name, and quiz answers.</Text>
+      <Button primary title="Reset" onPress={() => {
+        setQuizResults({}); setPrefs(INITIAL); setName(INITIAL.name); resetQuiz(); setFilter('all'); setSelectedDate(D.today); setCalendarWeek(weekStart(D.today));
+        setCourseId('cs'); setLessonId('cs9'); setMode('review'); setSheet(null); navigate('todo');
+      }} /><Button title="Cancel" style={{ marginTop: 9 }} onPress={() => setSheet(null)} /></>;
+    return <><Text style={s.sheetTitle}>CourseFlow prototype</Text><Text style={s.sheetText}>Sample courses, guides, and quizzes. Canvas and live AI are not connected.</Text>
+      <Text style={s.feedbackText}>Demo date: Oct 29, 2026. Tasks and name are saved on this device. The calendar shows tasks planned for each day; each task has its own deadline. Resource links open topic searches.</Text></>;
+  }
+
+  return <SafeAreaView style={s.safe} edges={['top', 'left', 'right']}><StatusBar style="dark" />
+    {courseOpen ? <View style={[s.topbar, s.courseHeader]}>
+      <Pressable accessibilityRole="button" accessibilityLabel={studyMaterialOrigin ? 'Back to study' : courseSection === 'overview' ? 'Back to courses' : 'Back to course overview'}
+        onPress={courseBack} style={s.headerBack}><Icon name="arrow-left" size={23} /></Pressable>
+      <View style={s.courseHeaderTitle}><Text accessibilityRole="header" style={s.headerCourseCode}>{course.code}</Text>
+        <Text numberOfLines={2} style={s.headerCourseName}>{course.name}</Text></View>
+      <View style={s.headerBack} />
+    </View> : tab === 'study' ? <View style={[s.topbar, s.studyHeader]}>
+      { [['preview', 'Preview'], ['review', 'Review']].map(([value, title]) =>
+        <Pressable accessibilityRole="tab" accessibilityLabel={title} accessibilityState={{ selected: mode === value }} key={value}
+          onPress={() => { setMode(value); setQuizOpen(false); top(); }} style={[s.studyTab, mode === value && s.studyTabActive]}>
+          <Text style={[s.studyTabText, mode === value && s.studyTabTextActive]}>{title}</Text>
+        </Pressable>)}
+    </View> : tab === 'todo' ? calendar() : <View style={s.topbar}>
+      <Pressable accessibilityRole="button" accessibilityLabel="Open profile" onPress={() => navigate('profile')} style={s.profileTouch}>
+        <View style={s.profileAvatar}><Icon name="user" size={19} /></View>
+      </Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel="About prototype" onPress={() => setSheet({ type: 'about' })} style={s.demoBadge}><View style={s.demoDot} /><Text style={s.demoText}>Demo</Text></Pressable>
+    </View>}
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" contentContainerStyle={[s.content, courseOpen && s.courseContent]} showsVerticalScrollIndicator={false}>
+        {tab === 'todo' ? todo() : tab === 'courses' ? courses() : tab === 'study' ? study() : profile()}
+      </ScrollView>
+    </KeyboardAvoidingView>
+    <View style={[s.bottomBar, { paddingBottom: bottomSpacing }]}>{[['courses', 'book-open', 'Courses'], ['todo', 'check-square', 'To-do'], ['study', 'feather', 'Study'], ['profile', 'user', 'Profile']].map(([id, icon, title]) =>
+      <Pressable key={id} accessibilityRole="tab" accessibilityLabel={title} accessibilityState={{ selected: tab === id }} onPress={() => navigate(id)} style={s.navItem}>
+        <View style={[s.navSelection, tab === id && s.navSelected]}>
+          <Icon name={icon} size={23} color={tab === id ? C.green : '#97A08E'} />
+          <Text style={[s.navText, tab === id && { color: C.green, fontWeight: '600' }]}>{title}</Text>
+        </View>
+      </Pressable>)}</View>
+    {notice !== '' && <View accessibilityRole="alert" style={[s.toast, { bottom: 78 + bottomSpacing }]}><Text style={s.toastText}>{notice}</Text></View>}
+    <CoursePicker visible={coursePickerOpen} courses={D.courses} semester={D.semester} selectedId={courseId}
+      onClose={() => setCoursePickerOpen(false)} onSelect={id => {
+        selectLesson(D.lessons.find(lesson => lesson.course === id).id); setCoursePickerOpen(false);
+      }} />
+    <Modal visible={!!sheet} transparent animationType="slide" onRequestClose={() => setSheet(null)}>
+      <View style={s.overlay}><SafeAreaView edges={['bottom']} style={s.sheet}>
+        <View style={s.handle} /><View style={s.sheetHeader}><View /><Pressable accessibilityRole="button" accessibilityLabel="Close details" onPress={() => setSheet(null)} style={s.close}><Icon name="x" /></Pressable></View>
+        <ScrollView contentContainerStyle={s.sheetBody}>{sheetContent()}</ScrollView>
+      </SafeAreaView></View>
+    </Modal>
+  </SafeAreaView>;
+}
+export default function App() { return <SafeAreaProvider><Workspace /></SafeAreaProvider>; }
+
+const s = StyleSheet.create({
+  calendar: { paddingHorizontal: 18, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: C.line },
+  calendarMonthRow: { flexDirection: 'row', alignItems: 'center', minHeight: 49, gap: 4 },
+  calendarMonth: { flex: 1, fontSize: 19, fontWeight: '600', color: C.ink },
+  todayButton: { minHeight: 44, paddingHorizontal: 10, justifyContent: 'center' },
+  calendarArrow: { width: 36, height: 44, alignItems: 'center', justifyContent: 'center' },
+  calendarDays: { flexDirection: 'row', gap: 4 },
+  calendarDay: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 72, borderRadius: 13, gap: 5 },
+  calendarDayActive: { backgroundColor: C.green },
+  calendarWeekday: { fontSize: 11, color: C.muted }, calendarNumber: { fontSize: 20, fontWeight: '600', color: C.ink },
+  calendarSelectedText: { color: 'white' }, calendarDot: { width: 4, height: 4, borderRadius: 2 },
+  courseFilter: { flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 44, paddingHorizontal: 10, borderRadius: 10, backgroundColor: C.soft },
+  dayTask: { flexDirection: 'row', paddingVertical: 15, paddingRight: 14, backgroundColor: 'white', borderRadius: 13, borderWidth: 1, borderColor: C.line, borderLeftWidth: 4 },
+  dayTaskTitle: { fontSize: 15, lineHeight: 22, fontWeight: '500', color: C.ink }, dayTaskType: { fontSize: 11, fontWeight: '600' }, dayDue: { fontSize: 11, color: C.muted },
+  safe: { flex: 1, backgroundColor: C.bg, width: '100%', maxWidth: 600, alignSelf: 'center' },
+  topbar: { height: 60, paddingHorizontal: 22, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: C.line },
+  courseHeader: { height: 70, paddingHorizontal: 12 },
+  headerBack: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  courseHeaderTitle: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 },
+  headerCourseCode: { fontSize: 18, lineHeight: 24, fontWeight: '600', color: C.ink },
+  headerCourseName: { fontSize: 12, lineHeight: 17, color: '#6F7F65', textAlign: 'center', marginTop: 1 },
+  courseContent: { paddingHorizontal: 12, paddingTop: 16 },
+  profileTouch: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', marginLeft: -5 },
+  profileAvatar: { width: 34, height: 34, borderRadius: 18, backgroundColor: C.soft, alignItems: 'center', justifyContent: 'center' },
+  demoBadge: { flexDirection: 'row', gap: 5, paddingHorizontal: 10, minHeight: 36, alignItems: 'center', borderRadius: 16, backgroundColor: '#EEF1E7' },
+  demoDot: { width: 4, height: 4, borderRadius: 4, backgroundColor: '#8C9C6D' }, demoText: { fontSize: 10, color: '#7C8B65' },
+  content: { padding: 22, paddingTop: 25, paddingBottom: 28 }, titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 23 },
+  title: { fontSize: 28, fontWeight: '600', letterSpacing: -.8, color: C.ink }, caption: { fontSize: 11, lineHeight: 17, color: C.muted, marginTop: 5 },
+  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }, inline: { flexDirection: 'row', gap: 7, alignItems: 'center' },
+  button: { minHeight: 46, padding: 13, paddingHorizontal: 17, borderRadius: 10, borderWidth: 1, borderColor: '#DDE4D4', backgroundColor: 'white', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 9 },
+  primary: { backgroundColor: C.green, borderColor: C.green }, buttonText: { fontSize: 12, fontWeight: '600', color: C.green },
+  chip: { minHeight: 40, paddingHorizontal: 11, justifyContent: 'center', borderRadius: 8, backgroundColor: '#EEF0E8' }, chipActive: { backgroundColor: '#E4ECD8' }, chipText: { fontSize: 11, color: '#8A9380' },
+  filters: { flexDirection: 'row', gap: 7, paddingTop: 10, paddingBottom: 15 }, studyCourseRow: { flexDirection: 'row', gap: 10, alignItems: 'center', justifyContent: 'space-between', marginBottom: 2 },
+  studyCoursePicker: { flexDirection: 'row', gap: 7, alignItems: 'center', minHeight: 44, paddingRight: 3, flexShrink: 1 },
+  studyDateRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 6, marginBottom: 18 },
+  studyDateText: { fontSize: 11, lineHeight: 18, color: C.muted },
+  studyCourseCode: { fontSize: 15, fontWeight: '600', color: C.ink },
+  studyCourseName: { fontSize: 12, lineHeight: 18, flexShrink: 1, color: C.muted },
+  sortButton: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 8 }, link: { fontSize: 11, fontWeight: '600', color: C.green },
+  examBanner: { flexDirection: 'row', gap: 12, alignItems: 'center', backgroundColor: C.soft, padding: 16, borderRadius: 13, marginBottom: 21 },
+  examIcon: { width: 32, alignItems: 'center' }, examSummary: { flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap', padding: 18, backgroundColor: C.soft, borderRadius: 12 }, examDays: { fontSize: 11, color: C.green },
+  card: { backgroundColor: 'white', borderWidth: 1, borderColor: C.line, borderRadius: 13, overflow: 'hidden' }, padding: { padding: 20 },
+  task: { flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: '#F0F2EA', paddingVertical: 15, paddingRight: 15, alignItems: 'flex-start' },
+  checkTouch: { width: 43, minHeight: 44, paddingTop: 2, alignItems: 'center' }, checkbox: { width: 17, height: 17, borderRadius: 5, borderWidth: 1, borderColor: '#C9D2C0', alignItems: 'center', justifyContent: 'center' }, checked: { backgroundColor: C.green, borderColor: C.green },
+  taskText: { flex: 1 }, taskEnd: { paddingLeft: 8, paddingTop: 2 }, rowTitle: { fontSize: 13, lineHeight: 20, fontWeight: '500', color: C.ink }, taskType: { fontSize: 10, color: '#919A87', marginTop: 3 },
+  meta: { flexDirection: 'row', gap: 8, alignItems: 'center', marginTop: 8, flexWrap: 'wrap' }, tag: { alignSelf: 'flex-start', borderRadius: 4, paddingHorizontal: 6, paddingVertical: 3 }, tagText: { fontSize: 9, fontWeight: '500' },
+  small: { fontSize: 10, lineHeight: 16, color: C.muted }, strike: { textDecorationLine: 'line-through', color: '#9BA38F' }, empty: { padding: 25, fontSize: 12, color: C.muted, textAlign: 'center' },
+  listRow: { padding: 17, flexDirection: 'row', gap: 12, alignItems: 'center', borderBottomWidth: 1, borderBottomColor: '#EDF0E7', minHeight: 72 },
+  courseList: { gap: 13 },
+  coursePressed: { backgroundColor: '#ECEEE9', borderColor: '#D9DED3' },
+  courseRow: { padding: 12, flexDirection: 'row', gap: 10, alignItems: 'center', minHeight: 84, borderRadius: 15 },
+  courseCode: { fontSize: 20, lineHeight: 26, fontWeight: '600', color: C.ink },
+  courseName: { fontSize: 16, lineHeight: 23, color: '#6F7F65', marginTop: 3 },
+  courseIcon: { width: 52, height: 54, borderRadius: 12, justifyContent: 'center', alignItems: 'center' }, fileIcon: { width: 25, alignItems: 'center' },
+  sectionLine: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 23, marginBottom: 13 }, sectionTitle: { fontSize: 14, fontWeight: '600', color: C.ink },
+  back: { flexDirection: 'row', gap: 7, alignItems: 'center', marginTop: -8, marginBottom: 15, minHeight: 40 },
+  inlineLesson: { minHeight: 44, paddingLeft: 6, flexDirection: 'row', gap: 5, alignItems: 'center', flexShrink: 0 },
+  inlineLessonText: { fontSize: 12, fontWeight: '500', color: C.green },
+  studyHeader: { paddingHorizontal: 12, gap: 8 },
+  studyTab: { flex: 1, height: '100%', justifyContent: 'center', alignItems: 'center', borderBottomWidth: 2, borderBottomColor: 'transparent' },
+  studyTabActive: { borderBottomColor: C.green },
+  studyTabText: { fontSize: 15, color: '#8A9580' },
+  studyTabTextActive: { color: C.green, fontWeight: '600' },
+
+  point: { flexDirection: 'row', gap: 13, alignItems: 'flex-start', marginTop: 17 }, pointNumber: { fontSize: 11, lineHeight: 22, color: '#9CAC87' }, pointText: { flex: 1, fontSize: 13, lineHeight: 23, color: '#5E7157' },
+  source: { fontSize: 10, color: '#98A08B', lineHeight: 17, marginTop: 19, marginBottom: 21 },
+  resource: { flexDirection: 'row', gap: 13, alignItems: 'center', padding: 17, borderRadius: 12, backgroundColor: '#ECEFE3' },
+  question: { fontSize: 18, lineHeight: 27, fontWeight: '500', color: C.ink, marginTop: 22, marginBottom: 15 },
+  option: { flexDirection: 'row', gap: 11, padding: 14, borderWidth: 1, borderColor: C.line, borderRadius: 9, marginTop: 9, alignItems: 'flex-start' }, selectedOption: { backgroundColor: '#EEF3E7', borderColor: '#B1C19C' },
+  optionText: { flex: 1, fontSize: 12, lineHeight: 20, color: '#62745A' }, radio: { width: 16, height: 16, marginTop: 2, borderWidth: 1, borderColor: '#C5CFBA', borderRadius: 10, justifyContent: 'center', alignItems: 'center' }, radioDot: { width: 8, height: 8, borderRadius: 5, backgroundColor: C.green },
+  result: { padding: 22, alignItems: 'center', backgroundColor: C.soft, borderRadius: 13, marginBottom: 18 }, score: { fontSize: 36, fontWeight: '600', color: C.green, marginTop: 8, letterSpacing: -1 },
+  feedback: { padding: 18, paddingTop: 8, backgroundColor: '#F7F9F2' }, answer: { fontSize: 12, fontWeight: '600', color: C.green, marginTop: 13, lineHeight: 21 }, feedbackText: { fontSize: 12, lineHeight: 21, color: C.muted, marginTop: 7 },
+  stepNumber: { width: 26, height: 26, borderRadius: 8, backgroundColor: C.soft, alignItems: 'center', justifyContent: 'center' },
+  label: { fontSize: 12, fontWeight: '500', color: C.ink, marginBottom: 12 }, input: { padding: 13, fontSize: 14, borderWidth: 1, borderColor: C.line, borderRadius: 9, marginBottom: 17, color: C.ink, backgroundColor: '#FCFDF9' },
+  bottomBar: { flexDirection: 'row', paddingHorizontal: 10, paddingTop: 4, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: '#FCFDF9' },
+  navItem: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 62, paddingHorizontal: 3 },
+  navSelection: { width: '100%', minHeight: 60, borderRadius: 13, paddingVertical: 7, alignItems: 'center', justifyContent: 'center', gap: 4 },
+  navSelected: { backgroundColor: C.soft },
+  navText: { fontSize: 11, color: '#939E86' },
+  overlay: { flex: 1, backgroundColor: '#18372866', justifyContent: 'flex-end', alignItems: 'center' }, sheet: { width: '100%', maxWidth: 600, maxHeight: '85%', backgroundColor: C.bg, borderTopLeftRadius: 22, borderTopRightRadius: 22, paddingTop: 10 },
+  handle: { width: 33, height: 4, borderRadius: 3, backgroundColor: '#D3DBC7', alignSelf: 'center' }, sheetHeader: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 15 }, close: { width: 44, height: 40, justifyContent: 'center', alignItems: 'center' },
+  sheetBody: { padding: 24, paddingTop: 0, paddingBottom: 30 }, sheetTitle: { fontSize: 23, fontWeight: '600', lineHeight: 31, color: C.ink, marginTop: 12, marginBottom: 10 }, sheetText: { fontSize: 13, lineHeight: 23, color: '#748168', marginTop: 15, marginBottom: 23 },
+  notePoint: { fontSize: 13, lineHeight: 23, color: '#64765A', marginTop: 14 }, lessonChoice: { flexDirection: 'row', alignItems: 'center', paddingVertical: 17, gap: 12, borderBottomWidth: 1, borderBottomColor: C.line },
+  toast: { position: 'absolute', bottom: 83, left: 20, right: 20, borderRadius: 10, padding: 13, backgroundColor: C.green }, toastText: { fontSize: 12, color: 'white', textAlign: 'center', lineHeight: 20 }
+});
