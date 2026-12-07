@@ -19,7 +19,7 @@ export function makeCanvasApi(base = 'http://localhost:8000', fetcher = fetch, m
         ? 'The email or password is incorrect.'
         : messages[response.status] || `Request failed (${response.status}).`;
       const error = new Error(message);
-      if(path.includes('/study-')){
+      if(path.includes('/study-') || path.startsWith('/api/v1/canvas/connection')){
         try{const data=await response.json();if(typeof data.detail==='string')error.message=data.detail;}catch{}
       }
       error.status = response.status;
@@ -48,6 +48,9 @@ export function makeCanvasApi(base = 'http://localhost:8000', fetcher = fetch, m
       accessToken = null;
     },
     clearSession() { accessToken = null; },
+    canvasConnection: () => request('/api/v1/canvas/connection'),
+    authorizeCanvas: () => request('/api/v1/canvas/connection/authorize', { method: 'POST' }),
+    disconnectCanvas: () => request('/api/v1/canvas/connection', { method: 'DELETE' }),
     courses: () => request('/api/v1/courses'),
     profile: () => request('/api/v1/me'),
     syncStatus: () => request('/api/v1/canvas/sync'),

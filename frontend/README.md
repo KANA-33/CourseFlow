@@ -1,66 +1,65 @@
-# CourseFlow frontend
+# CourseFlow frontend handoff
 
-AI Preview / Review / Practice quiz: see [AI study setup](../docs/AI_STUDY.md).
+## Current status
 
-## Sign-in preview
+The frontend includes CourseFlow sign-in and sign-out, a **Connect Canvas** screen, and the To-do, Courses, Study, and Profile tabs. To-do recommends the next upcoming assignment. Study supports previews, reviews, and practice quizzes using course material. Profile shows Canvas sync progress and the last successful sync.
 
-Open `CourseFlow_Sign_In_Preview.html` in a browser to try sign-in, incorrect
-password feedback, and **Profile → Sign out**. The standalone HTML uses mock
-courses and a mock backend. Its public sample credentials are
-`demo@courseflow.test` and `DemoPass123`.
+Sign-in and Canvas connection were verified with simulated API responses. The live account endpoints, per-user Canvas OAuth, and integration testing on web and Expo Go are pending. The existing single-user Canvas import can seed a development account. Each additional Canvas user needs their own authorization.
 
-## Demo account with Canvas data
+## Run or preview
 
-Backend integration is pending. For the live demo, the backend owner provisions
-one CourseFlow test account and maps its session to the database user whose Canvas
-courses are already synced. Share that test account's credentials privately with
-the presenters. Keep the Canvas token in the backend environment.
-See [Canvas Sync](../docs/CANVAS_SYNC.md) for the existing synchronization flow.
-
-The frontend currently expects the following interface:
-
-| Endpoint | Frontend expectation |
-| --- | --- |
-| `POST /api/v1/auth/login` | Accepts `email` and `password` as JSON. Invalid credentials return `401`. Web receives a session cookie. Expo Go receives JSON with an `access_token` used as a bearer token. |
-| `GET /api/v1/me` | Returns the signed-in user's profile through the existing endpoint. |
-| `POST /api/v1/auth/logout` | Ends the current session and clears the web cookie when applicable. |
-
-## Run the frontend
-
-From the repository root, install the frontend dependencies and start the Expo web preview.
+From the repository root, start the Expo web frontend:
 
 ```sh
 cd frontend
 npm ci
-npm run web
-```
-
-For Expo Go, run `npx expo start --lan` from the same directory and scan the QR
-code. The API address is detected from Expo. Account sign-in requires the
-interface above. The [local mobile setup](../docs/MOBILE_EXPO_GO.md) documents
-the earlier LAN development session.
-Run `npm test` from this directory to check the frontend logic.
-
-The original Courses / To-do / Study / Profile screens now read synced Canvas
-courses, assignments, modules and personal study tasks from the backend. The
-additional Canvas-only page and sample-mode switch have been removed. For the local browser session, run on port 8082:
-
-```sh
 npm run web -- --localhost --port 8082
 ```
 
-See [Local Canvas Web](../docs/LOCAL_CANVAS_WEB.md) for PostgreSQL and Canvas
-setup. Its local browser session instructions describe the earlier development
-session. This frontend's sign-in screen uses the account interface above.
-Use Sync Canvas now in Profile to refresh metadata, with progress, the last
-success time and warnings. See [Sync behavior](../docs/CANVAS_SYNC.md).
-While the app is active it also syncs automatically when the last successful
-snapshot is at least 10 minutes old, including on opening or returning to the
-foreground. Failures use delayed retry; closed/backgrounded apps do not schedule
-new syncs. The manual button remains available.
-`src/liveData.mjs` maps API records to the original UI's data shape. `src/data.js`
-remains only as the original test fixture; neither App nor CourseDetail imports it.
-No grades, submission status, syllabus previews or AI study content are invented
-when those features are not yet provided by the backend.
-Canvas tokens and the backend API secret are never bundled into the frontend.
-The optional EXPO_PUBLIC_API_URL is only an API base URL, not a credential.
+Open [http://localhost:8082](http://localhost:8082). For a physical phone, run `npx expo start --lan` from `frontend/` and scan the QR code in Expo Go. The frontend defaults to the browser or Expo hostname on port `8000`. Set `EXPO_PUBLIC_API_URL` to use a different API origin. The backend must allow the frontend web origin for credentialed requests and be reachable from the phone for device testing.
+
+The standalone `CourseFlow_Connect_Canvas_Preview.html` shows sign-in and the unlinked-account screen. `CourseFlow_Profile_Preview.html` shows the linked workspace, including To-do, Study, and Profile. Open either shared HTML file in a browser with `demo@courseflow.test` and `DemoPass123`. These credentials belong to the offline previews, which use sample data. Share any live test-account credentials privately with the team.
+
+## User flow
+
+1. **Sign in.** CourseFlow sends the email and password to the backend. The app waits for the result and shows an error if the credentials are rejected.
+2. **Check the Canvas link.** A linked account opens To-do. An unlinked account sees **Connect Canvas**.
+3. **Authorize in Canvas.** **Connect Canvas** requests an authorization URL and opens Canvas. CourseFlow opens To-do after the backend confirms the link. The existing sync flow can then start the initial import.
+4. **Manage the connection.** **Profile → Manage Canvas connection** lets users check or disconnect their link. An expired grant shows **Reconnect Canvas**. Canceling authorization leaves the account unlinked. **Sign out** ends the CourseFlow session.
+5. **Refresh Canvas data.** **Profile → Sync now** starts a job. The frontend polls for the result and reloads the dashboard and calendar after completion. Profile displays the progress, warnings, errors, and last successful sync time.
+
+## Backend API contract
+
+These are the paths and payloads the frontend currently expects. Agree on any changes before merging.
+
+| Endpoint | Expected behavior |
+| --- | --- |
+| `POST /api/v1/auth/login` | Accept JSON `{ "email": "...", "password": "..." }`. Return `401` for incorrect credentials. For web, set a session cookie and return `204` or a JSON success response. For Expo Go, return JSON with `access_token` for CourseFlow API requests. |
+| `GET /api/v1/me` | Return the current CourseFlow user's profile, including `display_name` and optionally `email`. Web calls this on startup and after returning from Canvas to restore the cookie session. Return `401` for a missing or expired CourseFlow session. |
+| `POST /api/v1/auth/logout` | End the current CourseFlow session and clear the web session cookie when applicable. Return `204`. The frontend clears the mobile bearer token on successful sign-out. |
+| `GET /api/v1/canvas/connection` | Return JSON with `status` and optional `canvas_name` and `message`. Supported states are `connected`, `disconnected`, `expired`, and `unavailable`. Use `connected` only after the current user is linked. Use `message` for a user-facing explanation, including canceled authorization when available. Reserve `401` for an invalid CourseFlow session. |
+| `POST /api/v1/canvas/connection/authorize` | Return JSON with an HTTPS `authorization_url` from the configured Canvas installation. Generate short-lived OAuth state bound to the current CourseFlow user. |
+| `DELETE /api/v1/canvas/connection` | Unlink the current user's Canvas account, invalidate the grant, and stop serving that account's Canvas data to the former owner. Return `204` after unlinking succeeds. |
+| `POST /api/v1/canvas/sync` | Start a sync for the current linked user and return `202` with the initial job status. A concurrent job returns `409`, which the frontend handles by reading the existing job status. |
+| `GET /api/v1/canvas/sync` | Return current job details, including `run_id`, `status`, `progress`, `last_success_at`, `message`, and `warnings`. See [Canvas Sync](../docs/CANVAS_SYNC.md). |
+
+The backend owns the OAuth callback. Configure the school's Canvas developer key and registered callback URL, validate OAuth state, exchange the authorization code, securely store and refresh Canvas tokens, and bind the Canvas identity to the current CourseFlow user. Keep Canvas credentials server-side. The Expo Go bearer token authenticates CourseFlow requests.
+
+After authorization or cancellation, send web users back to the configured CourseFlow web URL. Expo Go users can return to the open app, which checks the connection on foreground or when they tap **Check connection**. [Canvas OAuth reference](https://developerdocs.instructure.com/services/canvas/oauth2/file.oauth)
+
+Courses, assignments, calendar, personal tasks, and AI study endpoints must use the same CourseFlow session and enforce access for the current user's Canvas link. See [local backend and PostgreSQL setup](../docs/START_HERE.md), [Canvas Sync](../docs/CANVAS_SYNC.md), and [AI study setup](../docs/AI_STUDY.md).
+
+## Verify before merging
+
+From `frontend/`, run:
+
+```sh
+npm test
+npm run export -- --platform web --output-dir /tmp/courseflow-web-check
+```
+
+- **Sign-in and sign-out.** On web and Expo Go, verify incorrect credentials are rejected, valid credentials enter the expected screen, and signing out ends the session.
+- **First link and reconnection.** Authorize a new account, verify its own courses appear, and check that canceling authorization keeps the account unlinked. An expired Canvas grant should show **Reconnect Canvas** while the CourseFlow session remains valid.
+- **Sync.** Verify **Sync now** shows progress and advances the last successful sync timestamp only after the backend reports success. A failure should show the error and allow a retry.
+- **Account isolation.** After disconnecting, verify the app and direct API calls can no longer access the detached Canvas data. Use two authorized accounts to verify each can see only its own coursework and study data.
+- **Study flow.** With a linked account, open the recommended assignment's course from **Study next**, generate a review, and take the practice quiz to see the score and feedback.

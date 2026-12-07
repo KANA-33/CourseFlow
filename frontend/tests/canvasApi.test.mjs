@@ -56,6 +56,26 @@ test('mobile sends the account bearer token and clears it only after sign-out su
   assert.equal(requests[3].options.headers.Authorization, 'Bearer synthetic-account-token');
   assert.equal(requests[4].options.headers.Authorization, undefined);
 });
+test('Canvas account connection uses the authenticated status, authorize, and disconnect endpoints', async () => {
+  const requests = [];
+  const api = makeCanvasApi('http://localhost:8000', async (url, options) => {
+    requests.push([new URL(url).pathname, options.method || 'GET', options.credentials]);
+    if (options.method === 'DELETE') return new Response(null, { status: 204 });
+    if (options.method === 'POST') {
+      return Response.json({ authorization_url: 'https://canvas.example.test/login/oauth2/auth?state=fixture' });
+    }
+    return Response.json({ status: 'disconnected' });
+  });
+
+  assert.equal((await api.canvasConnection()).status, 'disconnected');
+  assert.match((await api.authorizeCanvas()).authorization_url, /^https:\/\/canvas\.example\.test/);
+  assert.equal(await api.disconnectCanvas(), null);
+  assert.deepEqual(requests, [
+    ['/api/v1/canvas/connection', 'GET', 'include'],
+    ['/api/v1/canvas/connection/authorize', 'POST', 'include'],
+    ['/api/v1/canvas/connection', 'DELETE', 'include'],
+  ]);
+});
 test('network errors explain backend connectivity instead of reporting empty courses', async () => {
   const api = makeCanvasApi('http://localhost:8000', async () => { throw new TypeError('Failed to fetch'); });
   await assert.rejects(api.courses(), /backend is running/);
