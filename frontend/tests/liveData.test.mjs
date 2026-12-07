@@ -1,11 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildLiveData, calendarTasks, currentTermCourses, localDate, nextStudyAssignment } from '../src/liveData.mjs';
+import { buildLiveData, calendarTasks, currentTermCourses, friendlyDateTime, localDate, nextStudyAssignment } from '../src/liveData.mjs';
 import { visibleTasks } from '../src/model.mjs';
 
 const fixture={courses:[{id:7,name:'Real course',course_code:'LIVE-101',term_name:'Fall'}],
   assignments:[{id:42,course_id:7,title:'Actual assignment',due_at:'2026-12-10T18:00:00Z',points_possible:10,html_url:'https://canvas.example/assignment/42'}],
   modules:[{id:8,course:7,name:'Actual module'}],tasks:[],profile:{id:1,display_name:'Actual name'}};
+test('friendly clock labels use local days and handle tomorrow across a year boundary', () => {
+  const now = new Date(2026, 11, 31, 23, 59);
+  assert.equal(friendlyDateTime(new Date(2026, 11, 31, 21, 41), now), 'today at 9:41 PM');
+  assert.equal(friendlyDateTime(new Date(2027, 0, 1, 23, 59), now), 'tomorrow at 11:59 PM');
+  assert.equal(friendlyDateTime(new Date(2027, 0, 2, 10, 30), now), 'Jan 2, 2027 at 10:30 AM');
+  assert.equal(friendlyDateTime(null, now), null);
+});
 test('only Fall 2026 courses and explicitly current Continuous courses remain',()=>{
   const courses=[
     {id:1,term_name:'Fall 2026 Semester',name:'Current course'},

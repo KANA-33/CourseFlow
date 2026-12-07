@@ -10,7 +10,7 @@ import { gradeQuiz, visibleTasks } from './src/model.mjs';
 import { canvasSyncDisplay } from './src/profile.mjs';
 import { canvasAuthorizationUrl } from './src/canvasConnection.mjs';
 import { api } from './src/api';
-import { buildLiveData, calendarTasks, currentTermCourses, CURRENT_TERM, nextStudyAssignment } from './src/liveData.mjs';
+import { buildLiveData, calendarTasks, currentTermCourses, CURRENT_TERM, friendlyDateTime, nextStudyAssignment } from './src/liveData.mjs';
 import { createAutoSync } from './src/autoSync.mjs';
 
 const C = { bg: '#F6F7F2', ink: '#253C31', green: '#315F48', muted: '#7C8677', line: '#E5E9DF', soft: '#E9EFDF' };
@@ -247,13 +247,13 @@ function Workspace({ onManageCanvas, onSignOut, onSessionExpired, signingOut, si
     return <View style={s.calendar}>
       <View style={s.calendarMonthRow}>
         <Text style={s.calendarMonth}>{new Date(calendarWeek+'T12:00:00').toLocaleDateString('en-US',{month:'long',year:'numeric'})}</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel="Today" onPress={() => { setSelectedDate(D.today); setCalendarWeek(weekStart(D.today)); top(); }} style={s.todayButton}><Text style={s.link}>Today</Text></Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="Today" onPress={() => { setSelectedDate(D.today); setCalendarWeek(weekStart(D.today)); }} style={s.todayButton}><Text style={s.link}>Today</Text></Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel="Refresh Canvas calendar" disabled={calendarLoading} onPress={reloadCalendar} style={s.calendarArrow}><Icon name="refresh-cw" size={16}/></Pressable>
-        {[-1,1].map(direction => <Pressable key={direction} accessibilityRole="button" accessibilityLabel={direction < 0 ? 'Previous week' : 'Next week'} style={s.calendarArrow} onPress={() => { const next=shiftDate(calendarWeek,direction*7); setCalendarWeek(next); setSelectedDate(shiftDate(selectedDate,direction*7)); top(); }}><Icon name={direction < 0 ? 'chevron-left' : 'chevron-right'} size={19} /></Pressable>)}
+        {[-1,1].map(direction => <Pressable key={direction} accessibilityRole="button" accessibilityLabel={direction < 0 ? 'Previous week' : 'Next week'} style={s.calendarArrow} onPress={() => { const next=shiftDate(calendarWeek,direction*7); setCalendarWeek(next); setSelectedDate(shiftDate(selectedDate,direction*7)); }}><Icon name={direction < 0 ? 'chevron-left' : 'chevron-right'} size={19} /></Pressable>)}
       </View>
       <View style={s.calendarDays}>{calendarDays.map(date => {
         const active=date===selectedDate;
-        return <Pressable accessibilityRole="button" accessibilityLabel={new Date(date+'T12:00:00').toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric'})} accessibilityState={{selected:active}} key={date} style={[s.calendarDay,active&&s.calendarDayActive]} onPress={() => { setSelectedDate(date); top(); }}>
+        return <Pressable accessibilityRole="button" accessibilityLabel={new Date(date+'T12:00:00').toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric'})} accessibilityState={{selected:active}} key={date} style={[s.calendarDay,active&&s.calendarDayActive]} onPress={() => setSelectedDate(date)}>
           <Text style={[s.calendarWeekday,active&&s.calendarSelectedText]}>{new Date(date+'T12:00:00').toLocaleDateString('en-US',{weekday:'short'})}</Text>
           <Text style={[s.calendarNumber,active&&s.calendarSelectedText]}>{Number(date.slice(-2))}</Text>
           <View style={[s.calendarDot,{backgroundColor:datedTasks.some(t => t.plannedDate===date&&!prefs.done.includes(t.id)&&(filter==='all'||t.course===filter)) ? active?'white':C.green : 'transparent'}]} />
@@ -269,7 +269,7 @@ function Workspace({ onManageCanvas, onSignOut, onSessionExpired, signingOut, si
         <Text accessibilityRole="header" style={s.sectionTitle}>Study next</Text>
         {reviewCourse ? <>
           <Text style={s.studyNextTitle}>{assignment.title}</Text>
-          <Text style={s.studyNextDetails}>{reviewCourse.code} · Due {dateLabel(assignment.due)}{assignment.dueTime ? ` at ${assignment.dueTime}` : ''}</Text>
+          <Text style={s.studyNextDetails}>{reviewCourse.code} · Due {friendlyDateTime(assignment.dueAt)}</Text>
           <Button title="Start review" icon="arrow-right" primary style={s.studyNextButton} onPress={() => {
             setCourseId(reviewCourse.id);
             setMode('review');
@@ -277,6 +277,7 @@ function Workspace({ onManageCanvas, onSignOut, onSessionExpired, signingOut, si
           }} />
         </> : <Text style={s.studyNextDetails}>No upcoming assignments to review.</Text>}
       </View>
+      {calendar()}
       <View style={[s.rowBetween,{marginBottom:18}]}>
         <View><Text accessibilityRole="header" style={s.title}>{selectedDate===D.today?'Today':dateLabel(selectedDate)}</Text><Text style={s.caption}>{new Date(selectedDate+'T12:00:00').toLocaleDateString('en-US',{weekday:'long'})}</Text></View>
         <Pressable accessibilityRole="button" accessibilityLabel="Filter to-do courses" style={s.courseFilter} onPress={() => setSheet({type:'todo-courses'})}><Icon name="sliders" size={15} /><Text style={s.buttonText}>{filter==='all'?'All courses':getCourse(filter).code}</Text></Pressable>
@@ -359,7 +360,7 @@ function Workspace({ onManageCanvas, onSignOut, onSessionExpired, signingOut, si
     const name = D.profile?.display_name?.trim();
     const initials = name?.split(/\s+/).slice(0, 2).map(part => Array.from(part)[0]).join('').toLocaleUpperCase();
     const sync = canvasSyncDisplay(syncState, { syncing, requesting: requestingSync, error: connectionError });
-    const lastSync = syncState?.last_success_at ? new Date(syncState.last_success_at).toLocaleString() : 'None yet';
+    const lastSync = friendlyDateTime(syncState?.last_success_at);
     const syncError = connectionError || (syncState?.status === 'failed' ? syncState.message : '');
     return <>
       <Title text="Profile" />
@@ -375,12 +376,14 @@ function Workspace({ onManageCanvas, onSignOut, onSessionExpired, signingOut, si
       <View style={[s.card, s.padding, s.accountSection]}>
         <View style={s.inline}>
           <Icon name="link" />
-          <Text accessibilityRole="header" style={s.sectionTitle}>Canvas connection</Text>
+          <Text accessibilityRole="header" style={s.sectionTitle}>Connected to Canvas</Text>
         </View>
-        <Text accessibilityRole="status" style={[s.profileStatus, sync.tone === 'error' && s.welcomeError, sync.tone === 'warning' && s.syncWarning]}>
-          {sync.label}
-        </Text>
-        <Text style={s.profileDetail}>Last successful sync: {lastSync}</Text>
+        <View style={s.syncDetails}>
+          <Text style={s.profileDetail}>{lastSync ? `Last synced ${lastSync}` : 'No successful sync yet.'}</Text>
+          {sync.tone !== 'success' && <Text accessibilityRole="status" style={[s.profileStatus, sync.tone === 'error' && s.welcomeError, sync.tone === 'warning' && s.syncWarning]}>
+            {sync.label}
+          </Text>}
+        </View>
         {syncing && !!syncState?.message && <Text style={s.profileDetail}>{syncState.message}</Text>}
         {!!syncError && <Text accessibilityRole="alert" style={s.welcomeError}>{syncError}</Text>}
         {syncState?.warnings?.map((warning,index)=><Text key={index} style={s.profileDetail}>{warning}</Text>)}
@@ -442,7 +445,7 @@ function Workspace({ onManageCanvas, onSignOut, onSessionExpired, signingOut, si
           onPress={() => { setMode(value); setQuizOpen(false); top(); }} style={[s.studyTab, mode === value && s.studyTabActive]}>
           <Text style={[s.studyTabText, mode === value && s.studyTabTextActive]}>{title}</Text>
         </Pressable>)}
-    </View> : tab === 'todo' ? calendar() : tab === 'profile' ? null : <View style={s.topbar}>
+    </View> : tab === 'todo' || tab === 'profile' ? null : <View style={s.topbar}>
       <Pressable accessibilityRole="button" accessibilityLabel="Open profile" onPress={() => navigate('profile')} style={s.profileTouch}>
         <View style={s.profileAvatar}><Icon name="user" size={19} /></View>
       </Pressable>
@@ -554,7 +557,7 @@ function CanvasAccess({ onSignOut, onSessionExpired, signingOut, signOutError })
   const expired = connection?.status === 'expired';
   const canConnect = expired || connection?.status === 'disconnected';
   const disabled = !!pending || signingOut;
-  const status = pending === 'status' ? 'Checking connection…' : connected ? 'Connected' :
+  const status = pending === 'status' ? 'Checking your connection…' : connected ? 'Connected' :
     expired ? 'Authorization expired' : canConnect ? 'Not connected' : 'Connection status unavailable';
 
   return <SafeAreaView style={s.safe}>
@@ -570,11 +573,14 @@ function CanvasAccess({ onSignOut, onSessionExpired, signingOut, signOutError })
               'Authorize CourseFlow in Canvas to import your courses and assignments.'}
           </Text>
           {!!connection?.message && <Text style={s.profileDetail}>{connection.message}</Text>}
-          {openedCanvas && <Text style={s.profileDetail}>After approving access in Canvas, return here and check the connection.</Text>}
+          {openedCanvas && <Text style={s.profileDetail}>Once you approve access in Canvas, return here and tap Check connection.</Text>}
         </View>
         {!!error && <Text accessibilityRole="alert" style={s.welcomeError}>{error}</Text>}
-        {canConnect && <Button title={pending === 'authorize' ? 'Opening Canvas…' : expired ? 'Reconnect Canvas' : 'Connect Canvas'}
-          primary disabled={disabled} onPress={authorize} />}
+        {canConnect && <View style={s.canvasConnectAction}>
+          <Button title={pending === 'authorize' ? 'Opening Canvas…' : expired ? 'Reconnect Canvas' : 'Connect Canvas'}
+            primary disabled={disabled} onPress={authorize} />
+          <Text style={s.profileDetail}>You’ll sign in on your school’s Canvas page.</Text>
+        </View>}
         {connected ? <>
           <Button title="Go to To-do" primary disabled={disabled} onPress={() => setManaging(false)} />
           <Button title={pending === 'disconnect' ? 'Disconnecting…' : 'Disconnect Canvas'} disabled={disabled} onPress={disconnect} />
@@ -694,6 +700,8 @@ const s = StyleSheet.create({
   accountSection: { marginTop: 16, gap: 10 },
   profileDetail: { color: '#586B5F', fontSize: 13, lineHeight: 19 },
   profileStatus: { color: C.green, fontSize: 14, fontWeight: '600' },
+  syncDetails: { gap: 4, borderTopWidth: 1, borderTopColor: C.line, paddingTop: 10 },
+  canvasConnectAction: { gap: 6 },
   syncWarning: { color: '#80561C' },
   welcomeLayout: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 22 },
   welcomeCard: { width: '100%', maxWidth: 430, gap: 20, paddingHorizontal: 22, paddingVertical: 28 },
@@ -703,7 +711,7 @@ const s = StyleSheet.create({
   welcomeDescription: { fontSize: 15, lineHeight: 23, color: '#586B5F' },
   welcomeError: { fontSize: 14, lineHeight: 21, color: '#A8382A' },
   loginInput: { minHeight: 46, paddingHorizontal: 13, borderWidth: 1, borderColor: '#C7D4C5', borderRadius: 9, fontSize: 16, color: C.ink },
-  calendar: { paddingHorizontal: 18, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: C.line },
+  calendar: { paddingBottom: 12, marginBottom: 18, borderBottomWidth: 1, borderBottomColor: C.line },
   calendarMonthRow: { flexDirection: 'row', alignItems: 'center', minHeight: 49, gap: 4 },
   calendarMonth: { flex: 1, fontSize: 19, fontWeight: '600', color: C.ink },
   todayButton: { minHeight: 44, paddingHorizontal: 10, justifyContent: 'center' },
@@ -715,7 +723,7 @@ const s = StyleSheet.create({
   calendarSelectedText: { color: 'white' }, calendarDot: { width: 4, height: 4, borderRadius: 2 },
   courseFilter: { flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 44, paddingHorizontal: 10, borderRadius: 10, backgroundColor: C.soft },
   studyNext: { backgroundColor: '#EEF3E7', padding: 16, marginBottom: 22, gap: 6 },
-  studyNextTitle: { fontSize: 18, lineHeight: 24, fontWeight: '600', color: C.ink },
+  studyNextTitle: { fontSize: 20, lineHeight: 26, fontWeight: '600', color: C.ink },
   studyNextDetails: { fontSize: 13, lineHeight: 19, color: C.green },
   studyNextButton: { alignSelf: 'flex-start', marginTop: 6 },
   dayTask: { flexDirection: 'row', paddingVertical: 15, paddingRight: 14, backgroundColor: 'white', borderRadius: 13, borderWidth: 1, borderColor: C.line, borderLeftWidth: 4 },

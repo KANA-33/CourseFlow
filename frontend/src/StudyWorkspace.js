@@ -4,8 +4,8 @@ import Feather from '@expo/vector-icons/Feather';
 import {api} from './api';
 
 const labels={preview:'Preview',review:'Review',quiz:'Practice quiz'};
-function Button({title,onPress,disabled,active}){
-  return <Pressable accessibilityRole="button" accessibilityLabel={title} disabled={disabled} onPress={onPress} style={[s.button,active&&s.active,disabled&&{opacity:.5}]}><Text style={[s.buttonText,active&&{color:'white'}]}>{title}</Text></Pressable>;
+function Button({title,onPress,disabled,active,secondary}){
+  return <Pressable accessibilityRole="button" accessibilityLabel={title} disabled={disabled} onPress={onPress} style={[s.button,active&&s.active,secondary&&s.secondary,disabled&&{opacity:.5}]}><Text style={[s.buttonText,active&&{color:'white'}]}>{title}</Text></Pressable>;
 }
 
 export default function StudyWorkspace({course,mode,onChooseCourse}){
@@ -90,17 +90,22 @@ export default function StudyWorkspace({course,mode,onChooseCourse}){
       </View>
       <View style={s.actions}>
         <Button title={mode==='preview'?'Generate preview':'Generate review'} disabled={busy} active onPress={()=>generate(mode)}/>
-        {mode==='review'&&<Button title="Generate practice quiz" disabled={busy} onPress={()=>generate('quiz')}/>}
+        {mode==='review'&&<Button title="Generate practice quiz" secondary disabled={busy} onPress={()=>generate('quiz')}/>}
       </View>
     </>}
     {!!progress&&<Text accessibilityRole="alert" style={s.body}>{progress}</Text>}
     {!!error&&<Text accessibilityRole="alert" style={s.error}>{error}</Text>}
     {result&&<View style={s.card}><Text style={s.muted}>{labels[result.content_type]} · AI generated</Text><Text style={s.title}>{result.title}</Text>
-      {result.content_type==='review'&&<Text selectable style={s.body}>{result.summary}</Text>}
+      {result.content_type==='review'&&<>
+        <Text selectable style={s.body}>{result.summary}</Text>
+        {canQuizReview && <Button title="Take practice quiz" active disabled={busy} onPress={() => generate('quiz', result)} />}
+      </>}
       {result.content_type==='preview'&&<><Text selectable style={s.body}>{result.overview}</Text><Text style={s.label}>Learning objectives</Text>{result.learning_objectives.map((x,i)=><Text key={i} style={s.body}>• {x}</Text>)}<Text style={s.label}>Think before class</Text>{result.preparation_questions.map((x,i)=><Text key={i} style={s.body}>{i+1}. {x}</Text>)}</>}
       {result.content_type==='quiz'&&<>
         {score ? <>
-          <Text accessibilityRole="alert" style={s.title}>Score: {score.score} / {score.max_score}</Text>
+          <View style={s.scorePanel}>
+            <Text accessibilityRole="alert" style={s.title}>Score: {score.score} / {score.max_score}</Text>
+          </View>
           {(score.feedback || []).map((item, index) => {
             const question = result.questions[index];
             return <View key={index} style={s.quizFeedback}>
@@ -119,7 +124,6 @@ export default function StudyWorkspace({course,mode,onChooseCourse}){
       <Text style={s.label}>Sources</Text>{result.citations.map((c,i)=>{const file=sources.find(f=>f.id===c.file_id);return <Pressable key={i} accessibilityRole="link" disabled={!file?.open_url} onPress={()=>Linking.openURL(file.open_url).catch(()=>setError('Could not open the source.'))}><Text style={s.muted}>{file?.title || `Document ${c.file_id}`}{c.source_page?` · page ${c.source_page}`:''}</Text></Pressable>;})}
       <Text style={s.muted}>Check the cited course material when an explanation seems unclear.</Text>
       <Button title="Search YouTube for this topic" onPress={()=>Linking.openURL(`https://www.youtube.com/results?search_query=${encodeURIComponent(topic.trim()||result.title)}`).catch(()=>setError('Could not open YouTube.'))}/>
-      {canQuizReview && <Button title="Take practice quiz" active disabled={busy} onPress={() => generate('quiz', result)} />}
     </View>}
     {!!shown.length&&<View style={s.card}><Text style={s.title}>Saved learning content</Text>{shown.map(item=><Button key={item.id} title={`${labels[item.content_type]} · ${item.title}`} disabled={busy} onPress={()=>choose(item)}/>)}</View>}
   </View>;
@@ -127,6 +131,8 @@ export default function StudyWorkspace({course,mode,onChooseCourse}){
 
 const s=StyleSheet.create({
   actions: { gap: 8 },
+  secondary: { backgroundColor: 'transparent', borderWidth: 1, borderColor: '#C7D4C5' },
+  scorePanel: { backgroundColor: '#E9EFDF', padding: 14, borderRadius: 9 },
   filePicker: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   fileName: { flex: 1 },
   quizFeedback: { gap: 4, borderTopWidth: 1, borderTopColor: '#E5E9DF', paddingTop: 10 },
