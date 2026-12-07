@@ -1,5 +1,6 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {Linking,Pressable,ScrollView,StyleSheet,Text,TextInput,View} from 'react-native';
+import Feather from '@expo/vector-icons/Feather';
 import {api} from './api';
 
 const labels={preview:'Preview',review:'Review',quiz:'Practice quiz'};
@@ -56,20 +57,31 @@ export default function StudyWorkspace({course,mode,onChooseCourse}){
   const shown=history.filter(item=>mode==='preview'?item.content_type==='preview':item.content_type!=='preview');
   return <View style={{gap:14}}>
     <Pressable accessibilityRole="button" accessibilityLabel="Choose course" onPress={onChooseCourse} disabled={busy}><Text style={s.title}>{course?.code || 'Choose a course'}</Text><Text style={s.muted}>{course?.name}</Text></Pressable>
-    <View style={s.card}><Text style={s.title}>{mode==='preview'?'Get ready for class':'Review and test yourself'}</Text>
-      <Text style={s.body}>Choose a course document. AI uses its text and cites the source pages.</Text>
+    <View style={s.card}>
+      <Text accessibilityRole="header" style={s.label}>Pick a file to study</Text>
       {loading?<Text style={s.muted}>Loading course documents…</Text>:sources.length?<>
-        <Text style={s.label}>Source document</Text>
-        <Button title={selected?.title || 'Choose document'} disabled={busy} onPress={()=>setShowFiles(value=>!value)}/>
+        <Pressable accessibilityRole="button" accessibilityLabel={selected ? `Choose a file. Selected: ${selected.title}` : 'Choose a file'}
+          accessibilityState={{ expanded: showFiles, disabled: busy }} disabled={busy}
+          onPress={()=>setShowFiles(value=>!value)} style={[s.button,s.filePicker,busy&&{opacity:.5}]}>
+          <Text style={[s.buttonText,s.fileName]}>{selected?.title || 'Choose a file'}</Text>
+          <Feather name={showFiles?'chevron-up':'chevron-down'} size={18} color="#315F48" />
+        </Pressable>
         {showFiles&&<ScrollView style={{maxHeight:240}} nestedScrollEnabled>{sources.map(file=><Pressable key={file.id} disabled={busy} accessibilityRole="radio" accessibilityState={{checked:source===file.id}} accessibilityLabel={file.title} onPress={()=>{setSource(file.id);setShowFiles(false);}} style={[s.source,source===file.id&&s.selected]}><Text style={s.body}>{source===file.id?'● ':'○ '}{file.title}</Text></Pressable>)}</ScrollView>}
-        <Text style={s.label}>Topic or learning goal (optional)</Text>
-        <TextInput accessibilityLabel="Study topic" placeholder="e.g. Explain Hadoop MapReduce" value={topic} onChangeText={setTopic} maxLength={500} editable={!busy} style={s.input}/>
+      </>:<Text style={s.muted}>No accessible PDF, PPTX, TXT or MD documents found. Check Materials for this course.</Text>}
+    </View>
+    {!loading && sources.length > 0 && <>
+      <View style={s.card}>
+        <Text accessibilityRole="header" style={s.label}>What should we focus on?</Text>
+        <TextInput accessibilityLabel="What should we focus on? Optional" placeholder="e.g. Explain the main idea" value={topic} onChangeText={setTopic} maxLength={500} editable={!busy} style={s.input}/>
+        <Text style={s.muted}>Optional. Add a topic to narrow the focus.</Text>
+      </View>
+      <View style={s.actions}>
         <Button title={mode==='preview'?'Generate preview':'Generate review'} disabled={busy} active onPress={()=>generate(mode)}/>
         {mode==='review'&&<Button title="Generate practice quiz" disabled={busy} onPress={()=>generate('quiz')}/>}
-      </>:<Text style={s.muted}>No accessible PDF, PPTX, TXT or MD documents found. Check Materials for this course.</Text>}
-      {!!progress&&<Text accessibilityRole="alert" style={s.body}>{progress}</Text>}
-      {!!error&&<Text accessibilityRole="alert" style={s.error}>{error}</Text>}
-    </View>
+      </View>
+    </>}
+    {!!progress&&<Text accessibilityRole="alert" style={s.body}>{progress}</Text>}
+    {!!error&&<Text accessibilityRole="alert" style={s.error}>{error}</Text>}
     {result&&<View style={s.card}><Text style={s.muted}>{labels[result.content_type]} · AI generated</Text><Text style={s.title}>{result.title}</Text>
       {result.content_type==='review'&&<Text selectable style={s.body}>{result.summary}</Text>}
       {result.content_type==='preview'&&<><Text selectable style={s.body}>{result.overview}</Text><Text style={s.label}>Learning objectives</Text>{result.learning_objectives.map((x,i)=><Text key={i} style={s.body}>• {x}</Text>)}<Text style={s.label}>Think before class</Text>{result.preparation_questions.map((x,i)=><Text key={i} style={s.body}>{i+1}. {x}</Text>)}</>}
@@ -85,4 +97,8 @@ export default function StudyWorkspace({course,mode,onChooseCourse}){
   </View>;
 }
 
-const s=StyleSheet.create({card:{padding:20,borderRadius:15,borderWidth:1,borderColor:'#E5E9DF',backgroundColor:'white',gap:12},title:{fontSize:19,fontWeight:'600',color:'#253C31'},label:{fontSize:14,fontWeight:'600',color:'#253C31',marginTop:6},body:{fontSize:14,lineHeight:23,color:'#253C31'},muted:{fontSize:12,lineHeight:19,color:'#7C8677'},input:{borderWidth:1,borderColor:'#E5E9DF',borderRadius:9,padding:12,fontSize:14,color:'#253C31'},button:{padding:13,borderRadius:9,backgroundColor:'#E9EFDF'},active:{backgroundColor:'#315F48'},buttonText:{fontSize:13,lineHeight:20,color:'#315F48'},source:{padding:11,borderRadius:8,borderWidth:1,borderColor:'#E5E9DF'},selected:{backgroundColor:'#EDF2E5',borderColor:'#315F48'},error:{color:'#A8382A',fontSize:13,lineHeight:20}});
+const s=StyleSheet.create({
+  actions: { gap: 8 },
+  filePicker: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  fileName: { flex: 1 },
+  card:{padding:20,borderRadius:15,borderWidth:1,borderColor:'#E5E9DF',backgroundColor:'white',gap:12},title:{fontSize:19,fontWeight:'600',color:'#253C31'},label:{fontSize:14,fontWeight:'600',color:'#253C31',marginTop:6},body:{fontSize:14,lineHeight:23,color:'#253C31'},muted:{fontSize:12,lineHeight:19,color:'#7C8677'},input:{borderWidth:1,borderColor:'#E5E9DF',borderRadius:9,padding:12,fontSize:14,color:'#253C31'},button:{padding:13,borderRadius:9,backgroundColor:'#E9EFDF'},active:{backgroundColor:'#315F48'},buttonText:{fontSize:13,lineHeight:20,color:'#315F48'},source:{padding:11,borderRadius:8,borderWidth:1,borderColor:'#E5E9DF'},selected:{backgroundColor:'#EDF2E5',borderColor:'#315F48'},error:{color:'#A8382A',fontSize:13,lineHeight:20}});
