@@ -16,7 +16,45 @@ test('requests use cookies without embedding credentials', async () => {
 });
 test('errors are not silently replaced with sample data', async () => {
   const api = makeCanvasApi('http://localhost:8000', async () => ({ok:false,status:401}));
-  await assert.rejects(api.courses(), /Session expired/);
+  await assert.rejects(api.courses(), /session has expired/);
+});
+test('web sign-in uses a session cookie and shows a useful message for invalid credentials', async () => {
+  const requests = [];
+  const api = makeCanvasApi('http://localhost:8000', async (url, options) => {
+    requests.push({ url, options });
+    return new Response(null, { status: requests.length === 1 ? 401 : 204 });
+  });
+
+  await assert.rejects(api.signIn('student@example.test', 'wrong'), /email or password is incorrect/);
+  await api.signIn('student@example.test', 'test password');
+  await api.signOut();
+  assert.deepEqual(requests.map(({ url, options }) => [new URL(url).pathname, options.method, options.credentials]), [
+    ['/api/v1/auth/login', 'POST', 'include'],
+    ['/api/v1/auth/login', 'POST', 'include'],
+    ['/api/v1/auth/logout', 'POST', 'include'],
+  ]);
+  assert.deepEqual(JSON.parse(requests[1].options.body), { email: 'student@example.test', password: 'test password' });
+});
+test('mobile sends the account bearer token and clears it only after sign-out succeeds', async () => {
+  const requests = [];
+  let logoutStatus = 503;
+  const api = makeCanvasApi('http://localhost:8000', async (url, options) => {
+    requests.push({ url, options });
+    if (url.endsWith('/login')) return Response.json({ access_token: 'synthetic-account-token' });
+    if (url.endsWith('/logout')) return new Response(null, { status: logoutStatus });
+    return Response.json([]);
+  }, null, { useBearer: true });
+
+  await api.signIn('student@example.test', 'test password');
+  await assert.rejects(api.signOut(), /backend is not configured/);
+  await api.courses();
+  logoutStatus = 204;
+  await api.signOut();
+  await api.courses();
+  assert.equal(requests[0].options.credentials, 'omit');
+  assert.equal(requests[2].options.headers.Authorization, 'Bearer synthetic-account-token');
+  assert.equal(requests[3].options.headers.Authorization, 'Bearer synthetic-account-token');
+  assert.equal(requests[4].options.headers.Authorization, undefined);
 });
 test('network errors explain backend connectivity instead of reporting empty courses', async () => {
   const api = makeCanvasApi('http://localhost:8000', async () => { throw new TypeError('Failed to fetch'); });

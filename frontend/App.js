@@ -46,7 +46,7 @@ function Title({ text, caption, action }) {
     {caption && <Text style={s.caption}>{caption}</Text>}</View>{action}</View>;
 }
 
-function Workspace() {
+function Workspace({ onSignOut, onSessionExpired, signingOut, signOutError }) {
   const [D, setData] = useState(() => buildLiveData({}));
   const [connectionError,setConnectionError] = useState('');
   const [refreshing,setRefreshing] = useState(true);
@@ -98,13 +98,12 @@ function Workspace() {
     const version=++generation.current;
     setRefreshing(true);setConnectionError('');
     try {
-      await api.connect();
       const [allCourses,tasks,profile,status]=await Promise.all([api.courses(),api.tasks(),api.profile(),api.syncStatus()]);
-      setSyncState(status);setSyncing(status.status==='running');
       const courses=currentTermCourses(allCourses);
       const [assignments,modules]=await Promise.all([
         Promise.all(courses.map(c=>c.assignments_available===false?[]:api.assignments(c.id))),Promise.all(courses.map(c=>c.modules_available===false?[]:api.modules(c.id)))]);
       if(version!==generation.current)return;
+      setSyncState(status);setSyncing(status.status==='running');
       const next=buildLiveData({courses,tasks,profile,assignments:assignments.flat(),modules:modules.flatMap((items,i)=>items.map(m=>({...m,course:courses[i].id})))});
       next.semester=CURRENT_TERM;
       setData(next);setCourseId(id=>courses.some(c=>c.id===id)?id:courses[0]?.id ?? null);
@@ -120,12 +119,15 @@ function Workspace() {
     const active=()=>!syncRuntime.current.refreshing&&
       (Platform.OS==='web'?typeof document!=='undefined'&&document.visibilityState==='visible':AppState.currentState==='active');
     const controller=createAutoSync({
-      getStatus:async()=>{await api.connect();return api.syncStatus();},startSync:()=>api.syncCanvas(),isActive:active,
+      getStatus:api.syncStatus,startSync:()=>api.syncCanvas(),isActive:active,
       onStatus:state=>{
         setSyncState(state);if(state.status==='running')setSyncing(true);
         if(!syncRuntime.current.loaded&&!syncRuntime.current.refreshing)reload();
       },
-      onError:error=>setConnectionError(error.message),
+      onError:error=>{
+        if (error.status === 401) onSessionExpired();
+        else setConnectionError(error.message);
+      },
     });
     autoSync.current=controller;
     const check=()=>controller.check();
@@ -357,7 +359,11 @@ function Workspace() {
       <Pressable accessibilityRole="button" accessibilityLabel="About CourseFlow" style={s.listRow} onPress={() => setSheet({ type: 'about' })}>
         <Icon name="info" /><Text style={[s.rowTitle, { flex: 1 }]}>About CourseFlow</Text><Icon name="chevron-right" size={16} />
       </Pressable>
-      </View></>;
+      </View>
+      <Button title={signingOut ? 'Signing out…' : 'Sign out'} icon="log-out" disabled={signingOut}
+        onPress={onSignOut} style={{marginTop:18}} />
+      {!!signOutError && <Text accessibilityRole="alert" style={s.welcomeError}>{signOutError}</Text>}
+    </>;
   }
   function sheetContent() {
     if (!sheet) return null;
@@ -440,9 +446,98 @@ function Workspace() {
     </Modal>
   </SafeAreaView>;
 }
-export default function App() { return <SafeAreaProvider><Workspace /></SafeAreaProvider>; }
+export default function App() {
+  const [signedIn, setSignedIn] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+  const [signOutError, setSignOutError] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const submitting = useRef(false);
+
+  async function signIn() {
+    if (submitting.current) return;
+    if (!email.trim() || !password) {
+      setError('Enter your email and password.');
+      return;
+    }
+    submitting.current = true;
+    setPending(true);
+    setError('');
+    try {
+      await api.signIn(email.trim(), password);
+      setPassword('');
+      setSignedIn(true);
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      submitting.current = false;
+      setPending(false);
+    }
+  }
+
+  async function signOut() {
+    if (submitting.current) return;
+    submitting.current = true;
+    setPending(true);
+    setSignOutError('');
+    try {
+      await api.signOut();
+      setEmail('');
+      setSignedIn(false);
+    } catch (failure) {
+      setSignOutError(failure.message);
+    } finally {
+      submitting.current = false;
+      setPending(false);
+    }
+  }
+
+  function sessionExpired() {
+    api.clearSession();
+    setSignedIn(false);
+    setError('Your session has expired. Please sign in again.');
+  }
+
+  return <SafeAreaProvider>
+    {signedIn
+      ? <Workspace onSignOut={signOut} onSessionExpired={sessionExpired} signingOut={pending} signOutError={signOutError} />
+      : <SafeAreaView style={s.safe}>
+        <StatusBar style="dark" />
+        <KeyboardAvoidingView style={{flex:1}} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.welcomeLayout}>
+            <View style={[s.card, s.welcomeCard]}>
+              <View style={s.welcomeIcon}><Icon name="book-open" size={25} /></View>
+              <View style={s.welcomeIntro}>
+                <Text accessibilityRole="header" style={s.welcomeTitle}>CourseFlow</Text>
+                <Text style={s.welcomeDescription}>Sign in to see your courses and study tasks.</Text>
+              </View>
+              <View style={s.welcomeIntro}>
+                <Text style={s.rowTitle}>Email</Text>
+                <TextInput accessibilityLabel="Email" autoCapitalize="none" autoCorrect={false} autoComplete="email"
+                  keyboardType="email-address" value={email} onChangeText={setEmail} editable={!pending} style={s.loginInput} />
+                <Text style={s.rowTitle}>Password</Text>
+                <TextInput accessibilityLabel="Password" autoComplete="current-password" secureTextEntry
+                  value={password} onChangeText={setPassword} editable={!pending} onSubmitEditing={signIn} style={s.loginInput} />
+              </View>
+              {!!error && <Text accessibilityRole="alert" style={s.welcomeError}>{error}</Text>}
+              <Button title={pending ? 'Signing in…' : 'Sign in'} primary disabled={pending} onPress={signIn} />
+            </View>
+          </ScrollView>
+        </KeyboardAvoidingView>
+      </SafeAreaView>}
+  </SafeAreaProvider>;
+}
 
 const s = StyleSheet.create({
+  welcomeLayout: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 22 },
+  welcomeCard: { width: '100%', maxWidth: 430, gap: 20, paddingHorizontal: 22, paddingVertical: 28 },
+  welcomeIcon: { width: 50, height: 50, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: C.soft },
+  welcomeIntro: { gap: 8 },
+  welcomeTitle: { fontSize: 36, fontWeight: '700', letterSpacing: -1.1, color: C.ink },
+  welcomeDescription: { fontSize: 15, lineHeight: 23, color: '#586B5F' },
+  welcomeError: { fontSize: 14, lineHeight: 21, color: '#A8382A' },
+  loginInput: { minHeight: 46, paddingHorizontal: 13, borderWidth: 1, borderColor: '#C7D4C5', borderRadius: 9, fontSize: 16, color: C.ink },
   calendar: { paddingHorizontal: 18, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: C.line },
   calendarMonthRow: { flexDirection: 'row', alignItems: 'center', minHeight: 49, gap: 4 },
   calendarMonth: { flex: 1, fontSize: 19, fontWeight: '600', color: C.ink },

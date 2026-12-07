@@ -10,6 +10,9 @@ for the implemented Canvas synchronization, coursework/task APIs, development
 authentication, run commands and remaining integration boundaries. The starter
 status tables below describe the original baseline, not this branch's full progress.
 
+For frontend startup, the offline sign-in preview, and the planned demo-account
+integration, see the [frontend README](frontend/README.md).
+
 CourseFlow is a web application designed to help university students organize coursework and turn existing course materials into actionable study support. It brings information from Canvas LMS—such as courses, assignments, due dates, and learning resources—into a centralized dashboard.
 
 Canvas helps instructors distribute and manage course materials, but students may still need to review multiple course pages, prioritize competing deadlines, and prepare their own study guides. CourseFlow aims to build an **actionable study layer on top of Canvas data**: a unified view of coursework, personalized study planning, and AI-generated learning materials grounded in authorized course documents.

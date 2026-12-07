@@ -2,9 +2,30 @@
 
 AI Preview / Review / Practice quiz: see [AI study setup](../docs/AI_STUDY.md).
 
-Physical phone / Expo Go: see [mobile setup](../docs/MOBILE_EXPO_GO.md).
-Use `npx expo start --lan`. The phone connects automatically without a pairing code.
-The API address is detected from Expo; Canvas credentials stay server-side.
+## Sign-in preview
+
+Open `CourseFlow_Sign_In_Preview.html` in a browser to try sign-in, incorrect
+password feedback, and **Profile → Sign out**. The standalone HTML uses mock
+courses and a mock backend. Its public sample credentials are
+`demo@courseflow.test` and `DemoPass123`.
+
+## Demo account with Canvas data
+
+Backend integration is pending. For the live demo, the backend owner provisions
+one CourseFlow test account and maps its session to the database user whose Canvas
+courses are already synced. Share that test account's credentials privately with
+the presenters. Keep the Canvas token in the backend environment.
+See [Canvas Sync](../docs/CANVAS_SYNC.md) for the existing synchronization flow.
+
+The frontend currently expects the following interface:
+
+| Endpoint | Frontend expectation |
+| --- | --- |
+| `POST /api/v1/auth/login` | Accepts `email` and `password` as JSON. Invalid credentials return `401`. Web receives a session cookie. Expo Go receives JSON with an `access_token` used as a bearer token. |
+| `GET /api/v1/me` | Returns the signed-in user's profile through the existing endpoint. |
+| `POST /api/v1/auth/logout` | Ends the current session and clears the web cookie when applicable. |
+
+## Run the frontend
 
 From the repository root, install the frontend dependencies and start the Expo web preview.
 
@@ -14,7 +35,10 @@ npm ci
 npm run web
 ```
 
-For Expo Go, run `npm start` from the same directory and scan the QR code.
+For Expo Go, run `npx expo start --lan` from the same directory and scan the QR
+code. The API address is detected from Expo. Account sign-in requires the
+interface above. The [local mobile setup](../docs/MOBILE_EXPO_GO.md) documents
+the earlier LAN development session.
 Run `npm test` from this directory to check the frontend logic.
 
 The original Courses / To-do / Study / Profile screens now read synced Canvas
@@ -25,7 +49,9 @@ additional Canvas-only page and sample-mode switch have been removed. For the lo
 npm run web -- --localhost --port 8082
 ```
 
-See [Local Canvas Web](../docs/LOCAL_CANVAS_WEB.md) for backend setup and limitations.
+See [Local Canvas Web](../docs/LOCAL_CANVAS_WEB.md) for PostgreSQL and Canvas
+setup. Its local browser session instructions describe the earlier development
+session. This frontend's sign-in screen uses the account interface above.
 Use Sync Canvas now in Profile to refresh metadata, with progress, the last
 success time and warnings. See [Sync behavior](../docs/CANVAS_SYNC.md).
 While the app is active it also syncs automatically when the last successful
