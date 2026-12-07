@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeCanvasApi, deadlineOrder } from '../src/canvasApi.mjs';
+import { createMobileSession } from '../src/mobileConnection.mjs';
 
 test('requests use cookies without embedding credentials', async () => {
   const requests = [];
@@ -14,16 +15,47 @@ test('requests use cookies without embedding credentials', async () => {
   assert.equal(requests[1].options.headers.Authorization, undefined);
   assert.equal(JSON.parse(requests[2].options.body).title,'Test');
 });
+test('native development requests keep using the LAN session', async () => {
+  const base = 'http://192.168.0.42:8000';
+  const requests = [];
+  const fetcher = async (url, options) => {
+    requests.push({ url, options });
+    if (url.endsWith('/session')) {
+      return Response.json({ access_token: 'synthetic-lan-token', expires_at: 3600 });
+    }
+    return Response.json([]);
+  };
+  const api = makeCanvasApi(base, fetcher, createMobileSession(base, fetcher, () => 0));
+
+  await api.connect();
+  await api.courses();
+
+  assert.deepEqual(requests.map(({ url }) => new URL(url).pathname), [
+    '/api/v1/development/mobile/session', '/api/v1/courses',
+  ]);
+  assert.equal(requests[1].options.credentials, 'omit');
+  assert.equal(requests[1].options.headers.Authorization, 'Bearer synthetic-lan-token');
+});
+test('account sign-in and session requests reject HTTP before calling fetch', async () => {
+  const fetcher = async () => assert.fail('credentials must not be sent over HTTP');
+  const base = 'http://192.168.0.42:8000';
+
+  for (const accountSession of ['cookie', 'bearer']) {
+    const api = makeCanvasApi(base, fetcher, null, { accountSession });
+    await assert.rejects(api.signIn('student@example.test', 'test password'), /requires an HTTPS API address/);
+    await assert.rejects(api.profile(), /requires an HTTPS API address/);
+  }
+});
 test('errors are not silently replaced with sample data', async () => {
   const api = makeCanvasApi('http://localhost:8000', async () => ({ok:false,status:401}));
   await assert.rejects(api.courses(), /session has expired/);
 });
 test('web sign-in uses a session cookie and shows a useful message for invalid credentials', async () => {
   const requests = [];
-  const api = makeCanvasApi('http://localhost:8000', async (url, options) => {
+  const api = makeCanvasApi('https://courseflow.example.test', async (url, options) => {
     requests.push({ url, options });
     return new Response(null, { status: requests.length === 1 ? 401 : 204 });
-  });
+  }, null, { accountSession: 'cookie' });
 
   await assert.rejects(api.signIn('student@example.test', 'wrong'), /email or password is incorrect/);
   await api.signIn('student@example.test', 'test password');
@@ -38,12 +70,12 @@ test('web sign-in uses a session cookie and shows a useful message for invalid c
 test('mobile sends the account bearer token and clears it only after sign-out succeeds', async () => {
   const requests = [];
   let logoutStatus = 503;
-  const api = makeCanvasApi('http://localhost:8000', async (url, options) => {
+  const api = makeCanvasApi('https://courseflow.example.test', async (url, options) => {
     requests.push({ url, options });
     if (url.endsWith('/login')) return Response.json({ access_token: 'synthetic-account-token' });
     if (url.endsWith('/logout')) return new Response(null, { status: logoutStatus });
     return Response.json([]);
-  }, null, { useBearer: true });
+  }, null, { accountSession: 'bearer' });
 
   await api.signIn('student@example.test', 'test password');
   await assert.rejects(api.signOut(), /backend is not configured/);
@@ -58,14 +90,14 @@ test('mobile sends the account bearer token and clears it only after sign-out su
 });
 test('Canvas account connection uses the authenticated status, authorize, and disconnect endpoints', async () => {
   const requests = [];
-  const api = makeCanvasApi('http://localhost:8000', async (url, options) => {
+  const api = makeCanvasApi('https://courseflow.example.test', async (url, options) => {
     requests.push([new URL(url).pathname, options.method || 'GET', options.credentials]);
     if (options.method === 'DELETE') return new Response(null, { status: 204 });
     if (options.method === 'POST') {
       return Response.json({ authorization_url: 'https://canvas.example.test/login/oauth2/auth?state=fixture' });
     }
     return Response.json({ status: 'disconnected' });
-  });
+  }, null, { accountSession: 'cookie' });
 
   assert.equal((await api.canvasConnection()).status, 'disconnected');
   assert.match((await api.authorizeCanvas()).authorization_url, /^https:\/\/canvas\.example\.test/);

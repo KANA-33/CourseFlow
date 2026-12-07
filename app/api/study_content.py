@@ -50,6 +50,7 @@ class StudyContentResponseBase(BaseModel):
 class ReviewResponse(StudyContentResponseBase):
     content_type: Literal["review"] = "review"
     summary: str
+    topic: str | None = None
 
 
 class PreviewResponse(StudyContentResponseBase):
@@ -85,7 +86,7 @@ def content_response(record: StudyContent) -> StudyContentResponse:
         "citations": payload["citations"],
     }
     if record.content_type == "review":
-        return ReviewResponse(**common, summary=payload["summary"])
+        return ReviewResponse(**common, summary=payload["summary"], topic=payload.get("topic"))
     if record.content_type == "preview":
         return PreviewResponse(
             **common,

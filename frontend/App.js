@@ -9,7 +9,7 @@ import StudyWorkspace from './src/StudyWorkspace';
 import { gradeQuiz, visibleTasks } from './src/model.mjs';
 import { canvasSyncDisplay } from './src/profile.mjs';
 import { canvasAuthorizationUrl } from './src/canvasConnection.mjs';
-import { api } from './src/api';
+import { accountAuthEnabled, api } from './src/api';
 import { buildLiveData, calendarTasks, currentTermCourses, CURRENT_TERM, friendlyDateTime, nextStudyAssignment } from './src/liveData.mjs';
 import { createAutoSync } from './src/autoSync.mjs';
 
@@ -48,7 +48,7 @@ function Title({ text, caption, action }) {
     {caption && <Text style={s.caption}>{caption}</Text>}</View>{action}</View>;
 }
 
-function Workspace({ onManageCanvas, onSignOut, onSessionExpired, signingOut, signOutError }) {
+function Workspace({ onManageCanvas, onSignOut, onSessionExpired, signingOut, signOutError, canvasStatusError }) {
   const [D, setData] = useState(() => buildLiveData({}));
   const [connectionError,setConnectionError] = useState('');
   const [refreshing,setRefreshing] = useState(true);
@@ -100,6 +100,7 @@ function Workspace({ onManageCanvas, onSignOut, onSessionExpired, signingOut, si
     const version=++generation.current;
     setRefreshing(true);setConnectionError('');
     try {
+      if (!accountAuthEnabled) await api.connect();
       const [allCourses,tasks,profile,status]=await Promise.all([api.courses(),api.tasks(),api.profile(),api.syncStatus()]);
       const courses=currentTermCourses(allCourses);
       const [assignments,modules]=await Promise.all([
@@ -121,13 +122,17 @@ function Workspace({ onManageCanvas, onSignOut, onSessionExpired, signingOut, si
     const active=()=>!syncRuntime.current.refreshing&&
       (Platform.OS==='web'?typeof document!=='undefined'&&document.visibilityState==='visible':AppState.currentState==='active');
     const controller=createAutoSync({
-      getStatus:api.syncStatus,startSync:()=>api.syncCanvas(),isActive:active,
+      getStatus: async () => {
+        if (!accountAuthEnabled) await api.connect();
+        return api.syncStatus();
+      },
+      startSync:()=>api.syncCanvas(),isActive:active,
       onStatus:state=>{
         setSyncState(state);if(state.status==='running')setSyncing(true);
         if(!syncRuntime.current.loaded&&!syncRuntime.current.refreshing)reload();
       },
       onError:error=>{
-        if (error.status === 401) onSessionExpired();
+        if (error.status === 401 && onSessionExpired) onSessionExpired();
         else setConnectionError(error.message);
       },
     });
@@ -376,7 +381,7 @@ function Workspace({ onManageCanvas, onSignOut, onSessionExpired, signingOut, si
       <View style={[s.card, s.padding, s.accountSection]}>
         <View style={s.inline}>
           <Icon name="link" />
-          <Text accessibilityRole="header" style={s.sectionTitle}>Connected to Canvas</Text>
+          <Text accessibilityRole="header" style={s.sectionTitle}>{onManageCanvas || loaded ? 'Connected to Canvas' : 'Canvas'}</Text>
         </View>
         <View style={s.syncDetails}>
           <Text style={s.profileDetail}>{lastSync ? `Last synced ${lastSync}` : 'No successful sync yet.'}</Text>
@@ -388,11 +393,12 @@ function Workspace({ onManageCanvas, onSignOut, onSessionExpired, signingOut, si
         {!!syncError && <Text accessibilityRole="alert" style={s.welcomeError}>{syncError}</Text>}
         {syncState?.warnings?.map((warning,index)=><Text key={index} style={s.profileDetail}>{warning}</Text>)}
         <Button title={sync.action} icon="refresh-cw" primary disabled={syncing || requestingSync || refreshing || signingOut} onPress={syncCanvas} />
-        <Button title="Manage Canvas connection" onPress={onManageCanvas} disabled={signingOut} />
+        {!!canvasStatusError && <Text accessibilityRole="alert" style={s.welcomeError}>{canvasStatusError}</Text>}
+        {onManageCanvas && <Button title="Manage Canvas connection" onPress={onManageCanvas} disabled={signingOut} />}
       </View>
       <View style={s.accountSection}>
         <Button title="About CourseFlow" icon="info" onPress={() => setSheet({ type: 'about' })} />
-        <Button title={signingOut ? 'Signing out…' : 'Sign out'} icon="log-out" disabled={signingOut} onPress={onSignOut} />
+        {onSignOut && <Button title={signingOut ? 'Signing out…' : 'Sign out'} icon="log-out" disabled={signingOut} onPress={onSignOut} />}
         {!!signOutError && <Text accessibilityRole="alert" style={s.welcomeError}>{signOutError}</Text>}
       </View>
     </>;
@@ -503,17 +509,12 @@ function CanvasAccess({ onSignOut, onSessionExpired, signingOut, signOutError })
   }, [onSessionExpired]);
 
   const checkConnection = useCallback(() => run('status', async () => {
-    try {
-      const status = await api.canvasConnection();
-      if (!['connected', 'disconnected', 'expired', 'unavailable'].includes(status?.status)) {
-        throw new Error('Canvas connection status is unavailable.');
-      }
-      setConnection(status);
-      if (status.status === 'connected') setOpenedCanvas(false);
-    } catch (failure) {
-      setConnection(null);
-      throw failure;
+    const status = await api.canvasConnection();
+    if (!['connected', 'disconnected', 'expired'].includes(status?.status)) {
+      throw new Error(status?.message || 'Canvas connection status is unavailable.');
     }
+    setConnection(status);
+    if (status.status === 'connected') setOpenedCanvas(false);
   }), [run]);
 
   useEffect(() => {
@@ -551,7 +552,7 @@ function CanvasAccess({ onSignOut, onSessionExpired, signingOut, signOutError })
   const connected = connection?.status === 'connected';
   if (connected && !managing) {
     return <Workspace onManageCanvas={() => {setManaging(true); checkConnection();}}
-      onSignOut={onSignOut} onSessionExpired={onSessionExpired} signingOut={signingOut} signOutError={signOutError} />;
+      onSignOut={onSignOut} onSessionExpired={onSessionExpired} signingOut={signingOut} signOutError={signOutError} canvasStatusError={error} />;
   }
 
   const expired = connection?.status === 'expired';
@@ -593,7 +594,7 @@ function CanvasAccess({ onSignOut, onSessionExpired, signingOut, signOutError })
   </SafeAreaView>;
 }
 
-export default function App() {
+function AccountAccess() {
   const [signedIn, setSignedIn] = useState(false);
   const [restoring, setRestoring] = useState(Platform.OS === 'web');
   const [pending, setPending] = useState(false);
@@ -660,7 +661,7 @@ export default function App() {
     setError('Your session has expired. Please sign in again.');
   }, []);
 
-  return <SafeAreaProvider>
+  return <>
     {restoring
       ? <SafeAreaView style={s.safe}><Text accessibilityRole="status" style={s.empty}>Checking your session…</Text></SafeAreaView>
       : signedIn
@@ -689,6 +690,12 @@ export default function App() {
           </ScrollView>
         </KeyboardAvoidingView>
       </SafeAreaView>}
+  </>;
+}
+
+export default function App() {
+  return <SafeAreaProvider>
+    {accountAuthEnabled ? <AccountAccess /> : <Workspace />}
   </SafeAreaProvider>;
 }
 

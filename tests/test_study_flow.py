@@ -17,7 +17,7 @@ from app.api.study_content import get_openai_client
 from app.canvas.client import CanvasClient
 from app.core.config import get_settings
 from app.db.base import Base
-from app.db.models import Course, User, Enrollment, DocumentChunk
+from app.db.models import Course, User, Enrollment, DocumentChunk, StudyContent
 from app.db.session import get_db
 from app.main import app
 
@@ -85,14 +85,28 @@ def test_generate_all_types_save_read_score_and_revoke(flow):
         r=c.post(base+'/study-content',json={'file_id':source,'topic':'MapReduce','content_type':kind})
         assert r.status_code==201,r.text
         body=r.json();assert body['citations'][0]['source_page']==1
-        assert c.get(base+f'/study-content/{body["id"]}').status_code==200
+        saved = c.get(base + f'/study-content/{body["id"]}')
+        assert saved.status_code == 200
+        if kind == 'review':
+            assert body['topic'] == saved.json()['topic'] == 'MapReduce'
         if kind=='quiz':
             assert 'correct_choice' not in r.text
             assert c.post(base+f'/study-content/{body["id"]}/attempts',json={'answers':[]}).status_code==422
             score=c.post(base+f'/study-content/{body["id"]}/attempts',json={'answers':[1]})
             assert score.status_code==201,score.text
             assert score.json()['score']==1 and score.json()['feedback'][0]['correct']
-    assert len(c.get(base+'/study-content').json())==3
+    history = c.get(base + '/study-content').json()
+    assert len(history) == 3
+    review = next(item for item in history if item['content_type'] == 'review')
+    assert review['topic'] == 'MapReduce'
+
+    record = flow.db.get(StudyContent, review['id'])
+    record.content_json = {key: value for key, value in record.content_json.items() if key != 'topic'}
+    flow.db.commit()
+    legacy = c.get(base + f'/study-content/{record.id}')
+    assert legacy.status_code == 200
+    assert legacy.json()['topic'] is None
+
     flow.state['visible']=False
     assert c.get(base+'/study-content').json()==[]
     assert c.get(base+f'/study-content/{body["id"]}').status_code==404

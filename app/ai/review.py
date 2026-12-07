@@ -148,6 +148,10 @@ def create_review(
     if not cited_ids or any(chunk_id not in chunk_by_id for chunk_id in cited_ids):
         raise ValueError("Citations must come from the retrieved chunks.")
 
+    content = draft.model_dump(exclude={"title", "chunk_ids"})
+    if content_type == "review":
+        content["topic"] = topic
+
     review = StudyContent(
         user_id=user_id,
         course_id=course_id,
@@ -155,7 +159,7 @@ def create_review(
         content_type=content_type,
         title=title,
         content_json={
-            **draft.model_dump(exclude={"title", "chunk_ids"}),
+            **content,
             "citations": [
                 {"chunk_id": chunk_id, "file_id": file_id, "source_page": chunk_by_id[chunk_id].source_page}
                 for chunk_id in cited_ids

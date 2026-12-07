@@ -41,7 +41,7 @@ export default function StudyWorkspace({course,mode,onChooseCourse}){
   async function generate(type, review = null){
     const file = sources.find(item => item.id === (review?.file_id ?? source));
     if (inflight.current || !file) return;
-    const studyTopic = (review ? review.studyTopic || review.title : topic.trim() || file.title).slice(0, 500);
+    const studyTopic = (review ? review.topic || review.title : topic.trim() || file.title).slice(0, 500);
     inflight.current=true;setBusy(true);setError('');setProgress('Preparing and indexing your course document…');
     try{
       await api.prepareStudySource(course.id,file.id);
@@ -49,9 +49,8 @@ export default function StudyWorkspace({course,mode,onChooseCourse}){
       setProgress(`Generating ${labels[type].toLowerCase()}…`);
       const value=await api.generateStudy(course.id,{file_id:file.id,topic:studyTopic,content_type:type});
       if (alive.current) {
-        const item = { ...value, studyTopic };
-        if (currentMode.current === mode) choose(item, review);
-        setHistory(current => [item, ...current.filter(entry => entry.id !== item.id)].slice(0,30));
+        if (currentMode.current === mode) choose(value, review);
+        setHistory(current => [value, ...current.filter(entry => entry.id !== value.id)].slice(0,30));
       }
     }catch(e){if(alive.current)setError(e.message);}
     finally{inflight.current=false;if(alive.current){setBusy(false);setProgress('');}}

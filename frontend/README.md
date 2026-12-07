@@ -4,7 +4,7 @@
 
 The frontend includes CourseFlow sign-in and sign-out, a **Connect Canvas** screen, and the To-do, Courses, Study, and Profile tabs. To-do recommends the next upcoming assignment. Study supports previews, reviews, and practice quizzes using course material. Profile shows Canvas sync progress and the last successful sync.
 
-Sign-in and Canvas connection were verified with simulated API responses. The live account endpoints, per-user Canvas OAuth, and integration testing on web and Expo Go are pending. The existing single-user Canvas import can seed a development account. Each additional Canvas user needs their own authorization.
+The app defaults to the single-user development session on web and Expo Go. It uses the Canvas account already configured in the backend and opens To-do automatically. The account sign-in and connection screens have been tested with simulated responses. Live account endpoints, per-user Canvas OAuth, and device integration testing are pending.
 
 ## Run or preview
 
@@ -16,7 +16,7 @@ npm ci
 npm run web -- --localhost --port 8082
 ```
 
-Open [http://localhost:8082](http://localhost:8082). For a physical phone, run `npx expo start --lan` from `frontend/` and scan the QR code in Expo Go. The frontend defaults to the browser or Expo hostname on port `8000`. Set `EXPO_PUBLIC_API_URL` to use a different API origin. The backend must allow the frontend web origin for credentialed requests and be reachable from the phone for device testing.
+Open [http://localhost:8082](http://localhost:8082). Follow the [local Canvas web setup](../docs/LOCAL_CANVAS_WEB.md) or the [Expo Go development setup](../docs/MOBILE_EXPO_GO.md) to configure the backend. For a phone, run `npx expo start --lan` from `frontend/` and scan the QR code. The development app defaults to port `8000` on the browser or Expo host.
 
 Open the shared `CourseFlow_UI_Preview.html` file in a browser. Both accounts
 use the sample password `DemoPass123`.
@@ -30,7 +30,9 @@ The standalone preview uses sample data. Live Canvas authorization requires
 the integrated backend. Share any live test-account credentials privately with
 the team.
 
-## User flow
+## Account sign-in preview
+
+To test the flow with a backend that implements the contract below, set `EXPO_PUBLIC_ACCOUNT_AUTH=true` and set `EXPO_PUBLIC_API_URL` to its HTTPS origin before starting Expo. For browser testing, allow the web frontend origin in the backend's CORS configuration. For Expo Go, use an HTTPS certificate trusted by the phone.
 
 1. **Sign in.** CourseFlow sends the email and password to the backend. The app waits for the result and shows an error if the credentials are rejected.
 2. **Check the Canvas link.** A linked account opens To-do. An unlinked account sees **Connect Canvas**.
@@ -40,7 +42,7 @@ the team.
 
 ## Backend API contract
 
-These are the paths and payloads the frontend currently expects. Agree on any changes before merging.
+These paths and payloads are used when account sign-in is enabled. The existing backend supports the development session and sync endpoints.
 
 | Endpoint | Expected behavior |
 | --- | --- |
@@ -71,5 +73,6 @@ npm run export -- --platform web --output-dir /tmp/courseflow-web-check
 - **Sign-in and sign-out.** On web and Expo Go, verify incorrect credentials are rejected, valid credentials enter the expected screen, and signing out ends the session.
 - **First link and reconnection.** Authorize a new account, verify its own courses appear, and check that canceling authorization keeps the account unlinked. An expired Canvas grant should show **Reconnect Canvas** while the CourseFlow session remains valid.
 - **Sync.** Verify **Sync now** shows progress and advances the last successful sync timestamp only after the backend reports success. A failure should show the error and allow a retry.
+- **Connection refresh.** While answering a quiz, switch away and return while the connection status request times out. Verify the quiz stays open with the answers intact. A confirmed disconnect or expired Canvas grant should show the connection screen.
 - **Account isolation.** After disconnecting, verify the app and direct API calls can no longer access the detached Canvas data. Use two authorized accounts to verify each can see only its own coursework and study data.
-- **Study flow.** With a linked account, open the recommended assignment's course from **Study next**, generate a review, and take the practice quiz to see the score and feedback.
+- **Study flow.** With a linked account, open the recommended assignment's course from **Study next**, generate a review with a specific topic, reopen it from history, and take the practice quiz. Verify that quiz generation uses the saved topic and that submission shows the score and feedback.

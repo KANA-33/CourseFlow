@@ -1,7 +1,11 @@
-export function makeCanvasApi(base = 'http://localhost:8000', fetcher = fetch, mobileSession = null, { useBearer = false } = {}) {
+export function makeCanvasApi(base = 'http://localhost:8000', fetcher = fetch, mobileSession = null, { accountSession = null } = {}) {
+  const useBearer = accountSession === 'bearer';
   let accessToken = null;
 
   async function request(path, options = {}) {
+    if ((accountSession || path === '/api/v1/auth/login') && !/^https:\/\//i.test(base)) {
+      throw new Error('Account sign-in requires an HTTPS API address. Set EXPO_PUBLIC_API_URL.');
+    }
     const token = mobileSession ? await mobileSession.connect() : accessToken;
     let response;
     try {
