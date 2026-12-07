@@ -114,6 +114,7 @@ function Workspace({ onManageCanvas, onSignOut, onSessionExpired, signingOut, si
       setFilter(current=>current==='all'||courses.some(c=>c.id===current)?current:'all');
       setPrefs({done:next.tasks.filter(t=>t.status==='done').map(t=>t.id)});
       setLoaded(true);
+      return true;
     } catch(error){if(version===generation.current){setConnectionError(error.message);autoSync.current?.failed(error);}}
     finally{if(version===generation.current)setRefreshing(false);}
   }
@@ -161,12 +162,20 @@ function Workspace({ onManageCanvas, onSignOut, onSessionExpired, signingOut, si
         const state=await api.syncStatus();if(!active)return;autoSync.current?.observe(state);setSyncState(state);
         if(state.status==='running'){syncTimer.current=setTimeout(poll,1500);return;}
         setSyncing(false);
-        if(state.run_id!==syncFinished.current){
-          syncFinished.current=state.run_id;
-          setData(current => ({ ...buildLiveData({}), profile: current.profile }));
-          setLoaded(false);setCourseOpen(false);setCalendarItems([]);setSheet(null);setCoursePickerOpen(false);
-          await reload();
-          notify(state.status==='failed'?'Sync failed. See Profile for details.':state.status==='succeeded_with_warnings'?'Synced with access warnings. See Profile.':'Canvas data synced.');
+        if (state.run_id === syncFinished.current) return;
+        syncFinished.current = state.run_id;
+        if (state.status === 'failed') {
+          notify('Sync failed. See Profile for details.');
+          return;
+        }
+        if (state.status !== 'succeeded' && state.status !== 'succeeded_with_warnings') return;
+
+        setCourseOpen(false);
+        setSheet(null);
+        setCoursePickerOpen(false);
+        const refreshed = await reload();
+        if (refreshed) {
+          notify(state.status === 'succeeded_with_warnings' ? 'Synced with access warnings. See Profile.' : 'Canvas data synced.');
         }
       }catch(error){if(active){autoSync.current?.failed(error);setSyncing(false);setConnectionError(error.message);}}
     };
