@@ -18,7 +18,17 @@ npm run web -- --localhost --port 8082
 
 Open [http://localhost:8082](http://localhost:8082). For a physical phone, run `npx expo start --lan` from `frontend/` and scan the QR code in Expo Go. The frontend defaults to the browser or Expo hostname on port `8000`. Set `EXPO_PUBLIC_API_URL` to use a different API origin. The backend must allow the frontend web origin for credentialed requests and be reachable from the phone for device testing.
 
-The standalone `CourseFlow_Connect_Canvas_Preview.html` shows sign-in and the unlinked-account screen. `CourseFlow_Profile_Preview.html` shows the linked workspace, including To-do, Study, and Profile. Open either shared HTML file in a browser with `demo@courseflow.test` and `DemoPass123`. These credentials belong to the offline previews, which use sample data. Share any live test-account credentials privately with the team.
+Open the shared `CourseFlow_UI_Preview.html` file in a browser. Both accounts
+use the sample password `DemoPass123`.
+
+| Preview account | What to try |
+| --- | --- |
+| `demo@courseflow.test` | View **Study next** above the calendar. Click **Start review → Generate review → Take practice quiz**, then open **Profile** to see the Canvas connection and last sync time. |
+| `unlinked@courseflow.test` | View the **Connect Canvas** screen for a first-time user, including the prompt to sign in on the school's Canvas page. |
+
+The standalone preview uses sample data. Live Canvas authorization requires
+the integrated backend. Share any live test-account credentials privately with
+the team.
 
 ## User flow
 
