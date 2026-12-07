@@ -13,7 +13,7 @@ from app.api.study_sources import router as study_sources_router
 
 app = FastAPI(title="CourseFlow API", version="0.1.0")
 app.add_middleware(CORSMiddleware, allow_origins=get_settings().cors_origins, allow_credentials=True,
-                   allow_methods=["GET", "POST", "PATCH"], allow_headers=["Authorization", "Content-Type"])
+                   allow_methods=["GET", "POST", "PATCH", "DELETE"], allow_headers=["Authorization", "Content-Type"])
 app.include_router(health_router)
 app.include_router(coursework_router)
 app.include_router(study_content_router)

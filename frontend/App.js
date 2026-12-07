@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, BackHandler, Image, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
@@ -7,13 +7,15 @@ import CourseDetail from './src/CourseDetail';
 import CoursePicker from './src/CoursePicker';
 import StudyWorkspace from './src/StudyWorkspace';
 import { gradeQuiz, visibleTasks } from './src/model.mjs';
-import { api } from './src/api';
-import { buildLiveData, calendarTasks, currentTermCourses, CURRENT_TERM } from './src/liveData.mjs';
+import { canvasSyncDisplay } from './src/profile.mjs';
+import { canvasAuthorizationUrl } from './src/canvasConnection.mjs';
+import { accountAuthEnabled, api } from './src/api';
+import { buildLiveData, calendarTasks, currentTermCourses, CURRENT_TERM, friendlyDateTime, nextStudyAssignment } from './src/liveData.mjs';
 import { createAutoSync } from './src/autoSync.mjs';
 
 const C = { bg: '#F6F7F2', ink: '#253C31', green: '#315F48', muted: '#7C8677', line: '#E5E9DF', soft: '#E9EFDF' };
 const colors = { purple: ['#EFEAF8', '#8271A4'], blue: ['#E8EFF8', '#6284A9'], orange: ['#FAEDDC', '#A47E51'] };
-const INITIAL = { name: '', done: [] };
+const INITIAL = { done: [] };
 const dateLabel = date => date ? new Date(date + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : 'No due date';
 const shiftDate = (date, days) => {
   const value = new Date(date + 'T12:00:00'); value.setDate(value.getDate() + days);
@@ -46,12 +48,13 @@ function Title({ text, caption, action }) {
     {caption && <Text style={s.caption}>{caption}</Text>}</View>{action}</View>;
 }
 
-function Workspace() {
+function Workspace({ onManageCanvas, onSignOut, onSessionExpired, signingOut, signOutError, canvasStatusError }) {
   const [D, setData] = useState(() => buildLiveData({}));
   const [connectionError,setConnectionError] = useState('');
   const [refreshing,setRefreshing] = useState(true);
   const [pendingTask,setPendingTask] = useState(null);
   const [syncState,setSyncState]=useState(null),[syncing,setSyncing]=useState(false);
+  const [requestingSync, setRequestingSync] = useState(false);
   const syncTimer=useRef(null),syncFinished=useRef(null);
   const autoSync=useRef(null),syncRuntime=useRef(null);
   const [calendarItems,setCalendarItems]=useState([]),[calendarError,setCalendarError]=useState(''),[calendarLoading,setCalendarLoading]=useState(false);
@@ -78,7 +81,6 @@ function Workspace() {
   const [selectedDate, setSelectedDate] = useState(D.today);
   const [calendarWeek, setCalendarWeek] = useState(weekStart(D.today));
   const [prefs, setPrefs] = useState(INITIAL);
-  const [name, setName] = useState(INITIAL.name);
   const [loaded, setLoaded] = useState(false);
   const [answers, setAnswers] = useState({});
   const [question, setQuestion] = useState(0);
@@ -98,20 +100,21 @@ function Workspace() {
     const version=++generation.current;
     setRefreshing(true);setConnectionError('');
     try {
-      await api.connect();
+      if (!accountAuthEnabled) await api.connect();
       const [allCourses,tasks,profile,status]=await Promise.all([api.courses(),api.tasks(),api.profile(),api.syncStatus()]);
-      setSyncState(status);setSyncing(status.status==='running');
       const courses=currentTermCourses(allCourses);
       const [assignments,modules]=await Promise.all([
         Promise.all(courses.map(c=>c.assignments_available===false?[]:api.assignments(c.id))),Promise.all(courses.map(c=>c.modules_available===false?[]:api.modules(c.id)))]);
       if(version!==generation.current)return;
+      setSyncState(status);setSyncing(status.status==='running');
       const next=buildLiveData({courses,tasks,profile,assignments:assignments.flat(),modules:modules.flatMap((items,i)=>items.map(m=>({...m,course:courses[i].id})))});
       next.semester=CURRENT_TERM;
       setData(next);setCourseId(id=>courses.some(c=>c.id===id)?id:courses[0]?.id ?? null);
       if(courseOpen&&!courses.some(c=>c.id===courseId))setCourseOpen(false);
       setFilter(current=>current==='all'||courses.some(c=>c.id===current)?current:'all');
-      setPrefs({name:profile.display_name,done:next.tasks.filter(t=>t.status==='done').map(t=>t.id)});
-      setName(profile.display_name);setLoaded(true);
+      setPrefs({done:next.tasks.filter(t=>t.status==='done').map(t=>t.id)});
+      setLoaded(true);
+      return true;
     } catch(error){if(version===generation.current){setConnectionError(error.message);autoSync.current?.failed(error);}}
     finally{if(version===generation.current)setRefreshing(false);}
   }
@@ -120,12 +123,19 @@ function Workspace() {
     const active=()=>!syncRuntime.current.refreshing&&
       (Platform.OS==='web'?typeof document!=='undefined'&&document.visibilityState==='visible':AppState.currentState==='active');
     const controller=createAutoSync({
-      getStatus:async()=>{await api.connect();return api.syncStatus();},startSync:()=>api.syncCanvas(),isActive:active,
+      getStatus: async () => {
+        if (!accountAuthEnabled) await api.connect();
+        return api.syncStatus();
+      },
+      startSync:()=>api.syncCanvas(),isActive:active,
       onStatus:state=>{
         setSyncState(state);if(state.status==='running')setSyncing(true);
         if(!syncRuntime.current.loaded&&!syncRuntime.current.refreshing)reload();
       },
-      onError:error=>setConnectionError(error.message),
+      onError:error=>{
+        if (error.status === 401 && onSessionExpired) onSessionExpired();
+        else setConnectionError(error.message);
+      },
     });
     autoSync.current=controller;
     const check=()=>controller.check();
@@ -152,20 +162,34 @@ function Workspace() {
         const state=await api.syncStatus();if(!active)return;autoSync.current?.observe(state);setSyncState(state);
         if(state.status==='running'){syncTimer.current=setTimeout(poll,1500);return;}
         setSyncing(false);
-        if(state.run_id!==syncFinished.current){
-          syncFinished.current=state.run_id;
-          setData(buildLiveData({}));setLoaded(false);setCourseOpen(false);setCalendarItems([]);setSheet(null);setCoursePickerOpen(false);
-          await reload();
-          notify(state.status==='failed'?'Sync failed. See Profile for details.':state.status==='succeeded_with_warnings'?'Synced with access warnings. See Profile.':'Canvas data synced.');
+        if (state.run_id === syncFinished.current) return;
+        syncFinished.current = state.run_id;
+        if (state.status === 'failed') {
+          notify('Sync failed. See Profile for details.');
+          return;
+        }
+        if (state.status !== 'succeeded' && state.status !== 'succeeded_with_warnings') return;
+
+        setCourseOpen(false);
+        setSheet(null);
+        setCoursePickerOpen(false);
+        const refreshed = await reload();
+        if (refreshed) {
+          notify(state.status === 'succeeded_with_warnings' ? 'Synced with access warnings. See Profile.' : 'Canvas data synced.');
         }
       }catch(error){if(active){autoSync.current?.failed(error);setSyncing(false);setConnectionError(error.message);}}
     };
     poll();return()=>{active=false;clearTimeout(syncTimer.current);};
   },[syncing]);
   async function syncCanvas(){
-    if(syncing)return;
+    if (syncing || requestingSync) return;
     setConnectionError('');
-    await autoSync.current?.check({force:true});
+    setRequestingSync(true);
+    try {
+      await autoSync.current?.check({force:true});
+    } finally {
+      setRequestingSync(false);
+    }
   }
   async function reloadCalendar(){
     const version=++calendarGeneration.current;
@@ -237,13 +261,13 @@ function Workspace() {
     return <View style={s.calendar}>
       <View style={s.calendarMonthRow}>
         <Text style={s.calendarMonth}>{new Date(calendarWeek+'T12:00:00').toLocaleDateString('en-US',{month:'long',year:'numeric'})}</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel="Today" onPress={() => { setSelectedDate(D.today); setCalendarWeek(weekStart(D.today)); top(); }} style={s.todayButton}><Text style={s.link}>Today</Text></Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="Today" onPress={() => { setSelectedDate(D.today); setCalendarWeek(weekStart(D.today)); }} style={s.todayButton}><Text style={s.link}>Today</Text></Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel="Refresh Canvas calendar" disabled={calendarLoading} onPress={reloadCalendar} style={s.calendarArrow}><Icon name="refresh-cw" size={16}/></Pressable>
-        {[-1,1].map(direction => <Pressable key={direction} accessibilityRole="button" accessibilityLabel={direction < 0 ? 'Previous week' : 'Next week'} style={s.calendarArrow} onPress={() => { const next=shiftDate(calendarWeek,direction*7); setCalendarWeek(next); setSelectedDate(shiftDate(selectedDate,direction*7)); top(); }}><Icon name={direction < 0 ? 'chevron-left' : 'chevron-right'} size={19} /></Pressable>)}
+        {[-1,1].map(direction => <Pressable key={direction} accessibilityRole="button" accessibilityLabel={direction < 0 ? 'Previous week' : 'Next week'} style={s.calendarArrow} onPress={() => { const next=shiftDate(calendarWeek,direction*7); setCalendarWeek(next); setSelectedDate(shiftDate(selectedDate,direction*7)); }}><Icon name={direction < 0 ? 'chevron-left' : 'chevron-right'} size={19} /></Pressable>)}
       </View>
       <View style={s.calendarDays}>{calendarDays.map(date => {
         const active=date===selectedDate;
-        return <Pressable accessibilityRole="button" accessibilityLabel={new Date(date+'T12:00:00').toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric'})} accessibilityState={{selected:active}} key={date} style={[s.calendarDay,active&&s.calendarDayActive]} onPress={() => { setSelectedDate(date); top(); }}>
+        return <Pressable accessibilityRole="button" accessibilityLabel={new Date(date+'T12:00:00').toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric'})} accessibilityState={{selected:active}} key={date} style={[s.calendarDay,active&&s.calendarDayActive]} onPress={() => setSelectedDate(date)}>
           <Text style={[s.calendarWeekday,active&&s.calendarSelectedText]}>{new Date(date+'T12:00:00').toLocaleDateString('en-US',{weekday:'short'})}</Text>
           <Text style={[s.calendarNumber,active&&s.calendarSelectedText]}>{Number(date.slice(-2))}</Text>
           <View style={[s.calendarDot,{backgroundColor:datedTasks.some(t => t.plannedDate===date&&!prefs.done.includes(t.id)&&(filter==='all'||t.course===filter)) ? active?'white':C.green : 'transparent'}]} />
@@ -252,7 +276,22 @@ function Workspace() {
     </View>;
   }
   function todo() {
+    const assignment = nextStudyAssignment(D.schedule, D.tasks);
+    const reviewCourse = assignment && getCourse(assignment.course);
     return <>
+      <View style={[s.card, s.studyNext]}>
+        <Text accessibilityRole="header" style={s.sectionTitle}>Study next</Text>
+        {reviewCourse ? <>
+          <Text style={s.studyNextTitle}>{assignment.title}</Text>
+          <Text style={s.studyNextDetails}>{reviewCourse.code} · Due {friendlyDateTime(assignment.dueAt)}</Text>
+          <Button title="Start review" icon="arrow-right" primary style={s.studyNextButton} onPress={() => {
+            setCourseId(reviewCourse.id);
+            setMode('review');
+            navigate('study');
+          }} />
+        </> : <Text style={s.studyNextDetails}>No upcoming assignments to review.</Text>}
+      </View>
+      {calendar()}
       <View style={[s.rowBetween,{marginBottom:18}]}>
         <View><Text accessibilityRole="header" style={s.title}>{selectedDate===D.today?'Today':dateLabel(selectedDate)}</Text><Text style={s.caption}>{new Date(selectedDate+'T12:00:00').toLocaleDateString('en-US',{weekday:'long'})}</Text></View>
         <Pressable accessibilityRole="button" accessibilityLabel="Filter to-do courses" style={s.courseFilter} onPress={() => setSheet({type:'todo-courses'})}><Icon name="sliders" size={15} /><Text style={s.buttonText}>{filter==='all'?'All courses':getCourse(filter).code}</Text></Pressable>
@@ -332,18 +371,46 @@ function Workspace() {
     </View>;
   }
   function profile() {
-    return <><Title text="Profile" /><View style={[s.card, s.padding]}>
-      <Text style={s.label}>Name</Text><TextInput accessibilityLabel="Your name" style={s.input} value={name} editable={false} />
-      <Button title={syncing?`Syncing ${syncState?.progress || 0}%`:'Sync Canvas now'} icon="refresh-cw" primary disabled={syncing || refreshing} onPress={syncCanvas} />
-      <Text style={s.caption}>{syncState?.last_success_at?`Last successful sync: ${new Date(syncState.last_success_at).toLocaleString()}`:'No completed sync recorded yet.'}</Text>
-      {syncing&&<Text accessibilityRole="status" style={s.caption}>{syncState?.message}</Text>}
-      {syncState?.status==='failed'&&<Text accessibilityRole="alert" style={[s.caption,{color:'#A34F3D'}]}>{syncState.message}</Text>}
-      {syncState?.warnings?.map((warning,index)=><Text key={index} style={s.caption}>{warning}</Text>)}
-    </View><View style={[s.card, { marginTop: 18 }]}><View style={s.listRow}><Icon name="link" /><Text style={[s.rowTitle, { flex: 1 }]}>Canvas</Text><Text style={s.small}>{loaded?'Connected':'Unavailable'}</Text></View>
-      <Pressable accessibilityRole="button" accessibilityLabel="About CourseFlow" style={s.listRow} onPress={() => setSheet({ type: 'about' })}>
-        <Icon name="info" /><Text style={[s.rowTitle, { flex: 1 }]}>About CourseFlow</Text><Icon name="chevron-right" size={16} />
-      </Pressable>
-      </View></>;
+    const name = D.profile?.display_name?.trim();
+    const initials = name?.split(/\s+/).slice(0, 2).map(part => Array.from(part)[0]).join('').toLocaleUpperCase();
+    const sync = canvasSyncDisplay(syncState, { syncing, requesting: requestingSync, error: connectionError });
+    const lastSync = friendlyDateTime(syncState?.last_success_at);
+    const syncError = connectionError || (syncState?.status === 'failed' ? syncState.message : '');
+    return <>
+      <Title text="Profile" />
+      <View style={[s.card, s.padding, s.accountCard]}>
+        <View style={s.accountAvatar} accessible={false}>
+          {initials ? <Text style={s.accountInitials}>{initials}</Text> : <Icon name="user" size={24} />}
+        </View>
+        <View style={{flex:1}}>
+          <Text style={s.accountName}>{name || 'CourseFlow account'}</Text>
+          <Text style={s.profileDetail}>{D.profile?.email || 'Signed in to CourseFlow'}</Text>
+        </View>
+      </View>
+      <View style={[s.card, s.padding, s.accountSection]}>
+        <View style={s.inline}>
+          <Icon name="link" />
+          <Text accessibilityRole="header" style={s.sectionTitle}>{onManageCanvas || loaded ? 'Connected to Canvas' : 'Canvas'}</Text>
+        </View>
+        <View style={s.syncDetails}>
+          <Text style={s.profileDetail}>{lastSync ? `Last synced ${lastSync}` : 'No successful sync yet.'}</Text>
+          {sync.tone !== 'success' && <Text accessibilityRole="status" style={[s.profileStatus, sync.tone === 'error' && s.welcomeError, sync.tone === 'warning' && s.syncWarning]}>
+            {sync.label}
+          </Text>}
+        </View>
+        {syncing && !!syncState?.message && <Text style={s.profileDetail}>{syncState.message}</Text>}
+        {!!syncError && <Text accessibilityRole="alert" style={s.welcomeError}>{syncError}</Text>}
+        {syncState?.warnings?.map((warning,index)=><Text key={index} style={s.profileDetail}>{warning}</Text>)}
+        <Button title={sync.action} icon="refresh-cw" primary disabled={syncing || requestingSync || refreshing || signingOut} onPress={syncCanvas} />
+        {!!canvasStatusError && <Text accessibilityRole="alert" style={s.welcomeError}>{canvasStatusError}</Text>}
+        {onManageCanvas && <Button title="Manage Canvas connection" onPress={onManageCanvas} disabled={signingOut} />}
+      </View>
+      <View style={s.accountSection}>
+        <Button title="About CourseFlow" icon="info" onPress={() => setSheet({ type: 'about' })} />
+        {onSignOut && <Button title={signingOut ? 'Signing out…' : 'Sign out'} icon="log-out" disabled={signingOut} onPress={onSignOut} />}
+        {!!signOutError && <Text accessibilityRole="alert" style={s.welcomeError}>{signOutError}</Text>}
+      </View>
+    </>;
   }
   function sheetContent() {
     if (!sheet) return null;
@@ -393,17 +460,17 @@ function Workspace() {
           onPress={() => { setMode(value); setQuizOpen(false); top(); }} style={[s.studyTab, mode === value && s.studyTabActive]}>
           <Text style={[s.studyTabText, mode === value && s.studyTabTextActive]}>{title}</Text>
         </Pressable>)}
-    </View> : tab === 'todo' ? calendar() : <View style={s.topbar}>
+    </View> : tab === 'todo' || tab === 'profile' ? null : <View style={s.topbar}>
       <Pressable accessibilityRole="button" accessibilityLabel="Open profile" onPress={() => navigate('profile')} style={s.profileTouch}>
         <View style={s.profileAvatar}><Icon name="user" size={19} /></View>
       </Pressable>
-      <Pressable accessibilityRole="button" accessibilityLabel="Sync Canvas now" disabled={refreshing || syncing} onPress={syncCanvas} style={s.demoBadge}><Icon name="refresh-cw" size={14}/><Text style={s.demoText}>{syncing?`${syncState?.progress || 0}%`:refreshing?'Loading':'Sync'}</Text></Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel="Sync Canvas now" disabled={refreshing || syncing || requestingSync} onPress={syncCanvas} style={s.demoBadge}><Icon name="refresh-cw" size={14}/><Text style={s.demoText}>{syncing?`${syncState?.progress || 0}%`:refreshing || requestingSync?'Loading':'Sync'}</Text></Pressable>
     </View>}
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" contentContainerStyle={[s.content, courseOpen && s.courseContent]} showsVerticalScrollIndicator={false}>
-        {!!connectionError&&<View accessibilityRole="alert" style={{marginBottom:16}}><Text style={s.caption}>{connectionError}</Text>
+        {tab !== 'profile' && !!connectionError&&<View accessibilityRole="alert" style={{marginBottom:16}}><Text style={s.caption}>{connectionError}</Text>
           <Button title="Reconnect" onPress={reload}/></View>}
-        {!loaded ? <Text style={s.empty}>{refreshing?'Loading Canvas data…':'Canvas data unavailable.'}</Text> : tab === 'todo' ? todo() : tab === 'courses' ? courses() : tab === 'study' ? study() : profile()}
+        {tab === 'profile' ? profile() : !loaded ? <Text style={s.empty}>{refreshing?'Loading Canvas data…':'Canvas data unavailable.'}</Text> : tab === 'todo' ? todo() : tab === 'courses' ? courses() : study()}
       </ScrollView>
     </KeyboardAvoidingView>
     <View style={[s.bottomBar, { paddingBottom: bottomSpacing }]}>{[['courses', 'book-open', 'Courses'], ['todo', 'check-square', 'To-do'], ['study', 'feather', 'Study'], ['profile', 'user', 'Profile']].map(([id, icon, title]) =>
@@ -426,10 +493,241 @@ function Workspace() {
     </Modal>
   </SafeAreaView>;
 }
-export default function App() { return <SafeAreaProvider><Workspace /></SafeAreaProvider>; }
+function CanvasAccess({ onSignOut, onSessionExpired, signingOut, signOutError }) {
+  const [connection, setConnection] = useState(null);
+  const [managing, setManaging] = useState(false);
+  const [pending, setPending] = useState('status');
+  const [error, setError] = useState('');
+  const [openedCanvas, setOpenedCanvas] = useState(false);
+  const inFlight = useRef(false);
+
+  const run = useCallback(async (action, operation) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setPending(action);
+    setError('');
+    try {
+      await operation();
+    } catch (failure) {
+      if (failure.status === 401) onSessionExpired();
+      else setError(failure.message);
+    } finally {
+      inFlight.current = false;
+      setPending(null);
+    }
+  }, [onSessionExpired]);
+
+  const checkConnection = useCallback(() => run('status', async () => {
+    const status = await api.canvasConnection();
+    if (!['connected', 'disconnected', 'expired'].includes(status?.status)) {
+      throw new Error(status?.message || 'Canvas connection status is unavailable.');
+    }
+    setConnection(status);
+    if (status.status === 'connected') setOpenedCanvas(false);
+  }), [run]);
+
+  useEffect(() => {
+    checkConnection();
+    if (Platform.OS === 'web') {
+      window.addEventListener('focus', checkConnection);
+      return () => window.removeEventListener('focus', checkConnection);
+    }
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') checkConnection();
+    });
+    return () => subscription.remove();
+  }, [checkConnection]);
+
+  function authorize() {
+    return run('authorize', async () => {
+      const url = canvasAuthorizationUrl(await api.authorizeCanvas());
+      if (Platform.OS === 'web') window.location.assign(url);
+      else {
+        await Linking.openURL(url);
+        setOpenedCanvas(true);
+      }
+    });
+  }
+
+  function disconnect() {
+    return run('disconnect', async () => {
+      await api.disconnectCanvas();
+      setConnection({status:'disconnected'});
+      setOpenedCanvas(false);
+      setManaging(false);
+    });
+  }
+
+  const connected = connection?.status === 'connected';
+  if (connected && !managing) {
+    return <Workspace onManageCanvas={() => {setManaging(true); checkConnection();}}
+      onSignOut={onSignOut} onSessionExpired={onSessionExpired} signingOut={signingOut} signOutError={signOutError} canvasStatusError={error} />;
+  }
+
+  const expired = connection?.status === 'expired';
+  const canConnect = expired || connection?.status === 'disconnected';
+  const disabled = !!pending || signingOut;
+  const status = pending === 'status' ? 'Checking your connection…' : connected ? 'Connected' :
+    expired ? 'Authorization expired' : canConnect ? 'Not connected' : 'Connection status unavailable';
+
+  return <SafeAreaView style={s.safe}>
+    <StatusBar style="dark" />
+    <ScrollView contentContainerStyle={s.welcomeLayout}>
+      <View style={[s.card, s.welcomeCard]}>
+        <View style={s.welcomeIcon}><Icon name="link" size={25} /></View>
+        <View style={s.welcomeIntro}>
+          <Text accessibilityRole="header" style={s.welcomeTitle}>{connected ? 'Canvas connection' : 'Connect Canvas'}</Text>
+          <Text accessibilityRole="status" style={s.profileStatus}>{status}</Text>
+          <Text style={s.welcomeDescription}>
+            {connected ? (connection.canvas_name || 'Your Canvas account is linked to CourseFlow.') :
+              'Authorize CourseFlow in Canvas to import your courses and assignments.'}
+          </Text>
+          {!!connection?.message && <Text style={s.profileDetail}>{connection.message}</Text>}
+          {openedCanvas && <Text style={s.profileDetail}>Once you approve access in Canvas, return here and tap Check connection.</Text>}
+        </View>
+        {!!error && <Text accessibilityRole="alert" style={s.welcomeError}>{error}</Text>}
+        {canConnect && <View style={s.canvasConnectAction}>
+          <Button title={pending === 'authorize' ? 'Opening Canvas…' : expired ? 'Reconnect Canvas' : 'Connect Canvas'}
+            primary disabled={disabled} onPress={authorize} />
+          <Text style={s.profileDetail}>You’ll sign in on your school’s Canvas page.</Text>
+        </View>}
+        {connected ? <>
+          <Button title="Go to To-do" primary disabled={disabled} onPress={() => setManaging(false)} />
+          <Button title={pending === 'disconnect' ? 'Disconnecting…' : 'Disconnect Canvas'} disabled={disabled} onPress={disconnect} />
+        </> : <Button title={pending === 'status' ? 'Checking…' : 'Check connection'}
+          disabled={disabled} onPress={checkConnection} />}
+        <Button title={signingOut ? 'Signing out…' : 'Sign out'} disabled={signingOut} onPress={onSignOut} />
+        {!!signOutError && <Text accessibilityRole="alert" style={s.welcomeError}>{signOutError}</Text>}
+      </View>
+    </ScrollView>
+  </SafeAreaView>;
+}
+
+function AccountAccess() {
+  const [signedIn, setSignedIn] = useState(false);
+  const [restoring, setRestoring] = useState(Platform.OS === 'web');
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+  const [signOutError, setSignOutError] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const submitting = useRef(false);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    let active = true;
+    api.profile().then(() => {
+      if (active) setSignedIn(true);
+    }).catch(() => {
+      // A missing or expired browser session leaves the sign-in screen available.
+    }).finally(() => {
+      if (active) setRestoring(false);
+    });
+    return () => { active = false; };
+  }, []);
+
+  async function signIn() {
+    if (submitting.current) return;
+    if (!email.trim() || !password) {
+      setError('Enter your email and password.');
+      return;
+    }
+    submitting.current = true;
+    setPending(true);
+    setError('');
+    try {
+      await api.signIn(email.trim(), password);
+      setPassword('');
+      setSignedIn(true);
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      submitting.current = false;
+      setPending(false);
+    }
+  }
+
+  async function signOut() {
+    if (submitting.current) return;
+    submitting.current = true;
+    setPending(true);
+    setSignOutError('');
+    try {
+      await api.signOut();
+      setEmail('');
+      setSignedIn(false);
+    } catch (failure) {
+      setSignOutError(failure.message);
+    } finally {
+      submitting.current = false;
+      setPending(false);
+    }
+  }
+
+  const sessionExpired = useCallback(() => {
+    api.clearSession();
+    setSignedIn(false);
+    setError('Your session has expired. Please sign in again.');
+  }, []);
+
+  return <>
+    {restoring
+      ? <SafeAreaView style={s.safe}><Text accessibilityRole="status" style={s.empty}>Checking your session…</Text></SafeAreaView>
+      : signedIn
+      ? <CanvasAccess onSignOut={signOut} onSessionExpired={sessionExpired} signingOut={pending} signOutError={signOutError} />
+      : <SafeAreaView style={s.safe}>
+        <StatusBar style="dark" />
+        <KeyboardAvoidingView style={{flex:1}} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.welcomeLayout}>
+            <View style={[s.card, s.welcomeCard]}>
+              <View style={s.welcomeIcon}><Icon name="book-open" size={25} /></View>
+              <View style={s.welcomeIntro}>
+                <Text accessibilityRole="header" style={s.welcomeTitle}>CourseFlow</Text>
+                <Text style={s.welcomeDescription}>Sign in to see your courses and study tasks.</Text>
+              </View>
+              <View style={s.welcomeIntro}>
+                <Text style={s.rowTitle}>Email</Text>
+                <TextInput accessibilityLabel="Email" autoCapitalize="none" autoCorrect={false} autoComplete="email"
+                  keyboardType="email-address" value={email} onChangeText={setEmail} editable={!pending} style={s.loginInput} />
+                <Text style={s.rowTitle}>Password</Text>
+                <TextInput accessibilityLabel="Password" autoComplete="current-password" secureTextEntry
+                  value={password} onChangeText={setPassword} editable={!pending} onSubmitEditing={signIn} style={s.loginInput} />
+              </View>
+              {!!error && <Text accessibilityRole="alert" style={s.welcomeError}>{error}</Text>}
+              <Button title={pending ? 'Signing in…' : 'Sign in'} primary disabled={pending} onPress={signIn} />
+            </View>
+          </ScrollView>
+        </KeyboardAvoidingView>
+      </SafeAreaView>}
+  </>;
+}
+
+export default function App() {
+  return <SafeAreaProvider>
+    {accountAuthEnabled ? <AccountAccess /> : <Workspace />}
+  </SafeAreaProvider>;
+}
 
 const s = StyleSheet.create({
-  calendar: { paddingHorizontal: 18, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: C.line },
+  accountCard: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  accountAvatar: { width: 54, height: 54, borderRadius: 27, backgroundColor: C.soft, alignItems: 'center', justifyContent: 'center' },
+  accountInitials: { color: C.green, fontSize: 21, fontWeight: '600' },
+  accountName: { color: C.ink, fontSize: 20, fontWeight: '600' },
+  accountSection: { marginTop: 16, gap: 10 },
+  profileDetail: { color: '#586B5F', fontSize: 13, lineHeight: 19 },
+  profileStatus: { color: C.green, fontSize: 14, fontWeight: '600' },
+  syncDetails: { gap: 4, borderTopWidth: 1, borderTopColor: C.line, paddingTop: 10 },
+  canvasConnectAction: { gap: 6 },
+  syncWarning: { color: '#80561C' },
+  welcomeLayout: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 22 },
+  welcomeCard: { width: '100%', maxWidth: 430, gap: 20, paddingHorizontal: 22, paddingVertical: 28 },
+  welcomeIcon: { width: 50, height: 50, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: C.soft },
+  welcomeIntro: { gap: 8 },
+  welcomeTitle: { fontSize: 36, fontWeight: '700', letterSpacing: -1.1, color: C.ink },
+  welcomeDescription: { fontSize: 15, lineHeight: 23, color: '#586B5F' },
+  welcomeError: { fontSize: 14, lineHeight: 21, color: '#A8382A' },
+  loginInput: { minHeight: 46, paddingHorizontal: 13, borderWidth: 1, borderColor: '#C7D4C5', borderRadius: 9, fontSize: 16, color: C.ink },
+  calendar: { paddingBottom: 12, marginBottom: 18, borderBottomWidth: 1, borderBottomColor: C.line },
   calendarMonthRow: { flexDirection: 'row', alignItems: 'center', minHeight: 49, gap: 4 },
   calendarMonth: { flex: 1, fontSize: 19, fontWeight: '600', color: C.ink },
   todayButton: { minHeight: 44, paddingHorizontal: 10, justifyContent: 'center' },
@@ -440,6 +738,10 @@ const s = StyleSheet.create({
   calendarWeekday: { fontSize: 11, color: C.muted }, calendarNumber: { fontSize: 20, fontWeight: '600', color: C.ink },
   calendarSelectedText: { color: 'white' }, calendarDot: { width: 4, height: 4, borderRadius: 2 },
   courseFilter: { flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 44, paddingHorizontal: 10, borderRadius: 10, backgroundColor: C.soft },
+  studyNext: { backgroundColor: '#EEF3E7', padding: 16, marginBottom: 22, gap: 6 },
+  studyNextTitle: { fontSize: 20, lineHeight: 26, fontWeight: '600', color: C.ink },
+  studyNextDetails: { fontSize: 13, lineHeight: 19, color: C.green },
+  studyNextButton: { alignSelf: 'flex-start', marginTop: 6 },
   dayTask: { flexDirection: 'row', paddingVertical: 15, paddingRight: 14, backgroundColor: 'white', borderRadius: 13, borderWidth: 1, borderColor: C.line, borderLeftWidth: 4 },
   dayTaskTitle: { fontSize: 15, lineHeight: 22, fontWeight: '500', color: C.ink }, dayTaskType: { fontSize: 11, fontWeight: '600' }, dayDue: { fontSize: 11, color: C.muted },
   safe: { flex: 1, backgroundColor: C.bg, width: '100%', maxWidth: 600, alignSelf: 'center' },

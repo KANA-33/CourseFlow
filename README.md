@@ -10,6 +10,10 @@ for the implemented Canvas synchronization, coursework/task APIs, development
 authentication, run commands and remaining integration boundaries. The starter
 status tables below describe the original baseline, not this branch's full progress.
 
+For frontend setup, preview accounts, the live sign-in and Canvas connection
+API contract, and integration checks, start with the
+[frontend handoff](frontend/README.md).
+
 CourseFlow is a web application designed to help university students organize coursework and turn existing course materials into actionable study support. It brings information from Canvas LMS—such as courses, assignments, due dates, and learning resources—into a centralized dashboard.
 
 Canvas helps instructors distribute and manage course materials, but students may still need to review multiple course pages, prioritize competing deadlines, and prepare their own study guides. CourseFlow aims to build an **actionable study layer on top of Canvas data**: a unified view of coursework, personalized study planning, and AI-generated learning materials grounded in authorized course documents.
@@ -20,7 +24,11 @@ Our primary goals are to:
 2. **Simplify study planning:** Consolidate deadlines and learning tasks, with future support for priority-based planning.
 3. **Support learning with AI:** Use document processing and retrieval-augmented generation (RAG) to produce course-specific preview guides, review summaries, and practice quizzes.
 
-> **Current scope:** This repository is a shared starter codebase, not a completed product. It contains the initial FastAPI service, PostgreSQL models and migration, Canvas data schemas and persistence helpers, and local document extraction/chunking utilities. Live Canvas synchronization, the interactive frontend, embeddings, vector retrieval, and LLM generation have not yet been implemented.
+> **Current scope:** This branch includes the interactive dashboard, existing
+> single-user Canvas sync, and source-backed preview, review, and quiz workflows.
+> The frontend sign-in and Canvas connection screens are implemented. Live
+> CourseFlow account endpoints and per-user Canvas OAuth still require backend
+> integration.
 
 ## Planned Features
 

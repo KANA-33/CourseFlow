@@ -18,7 +18,35 @@ export const localDate = value => {
   if (!Number.isFinite(date.getTime())) return null;
   return `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`;
 };
+export function friendlyDateTime(value, now = new Date()) {
+  const day = localDate(value);
+  if (!day) return null;
+  const date = new Date(value);
+  const tomorrow = new Date(now);
+  tomorrow.setDate(now.getDate() + 1);
+  const label = day === localDate(now) ? 'today' : day === localDate(tomorrow) ? 'tomorrow'
+    : date.toLocaleDateString('en-US', {
+      month: 'short', day: 'numeric',
+      ...(date.getFullYear() !== now.getFullYear() && { year: 'numeric' }),
+    });
+  return `${label} at ${date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
+}
+
 const time = value => value ? new Date(value).toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit',hour12:false}) : null;
+
+export function nextStudyAssignment(schedule, tasks, now = Date.now()) {
+  const completed = new Set(tasks.filter(task => task.status === 'done').map(task => task.assignmentId));
+  let next;
+  let nextDeadline = Infinity;
+  for (const assignment of schedule) {
+    const deadline = Date.parse(assignment.dueAt);
+    if (deadline >= now && deadline < nextDeadline && !completed.has(assignment.assignmentId)) {
+      next = assignment;
+      nextDeadline = deadline;
+    }
+  }
+  return next;
+}
 
 export function calendarTasks(items, savedTasks=[]) {
   return items.filter(item=>item.start_at).flatMap(item=>{
