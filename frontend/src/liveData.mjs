@@ -20,6 +20,20 @@ export const localDate = value => {
 };
 const time = value => value ? new Date(value).toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit',hour12:false}) : null;
 
+export function nextStudyAssignment(schedule, tasks, now = Date.now()) {
+  const completed = new Set(tasks.filter(task => task.status === 'done').map(task => task.assignmentId));
+  let next;
+  let nextDeadline = Infinity;
+  for (const assignment of schedule) {
+    const deadline = Date.parse(assignment.dueAt);
+    if (deadline >= now && deadline < nextDeadline && !completed.has(assignment.assignmentId)) {
+      next = assignment;
+      nextDeadline = deadline;
+    }
+  }
+  return next;
+}
+
 export function calendarTasks(items, savedTasks=[]) {
   return items.filter(item=>item.start_at).flatMap(item=>{
     const saved=item.assignment_id==null?null:savedTasks.find(task=>task.assignmentId===item.assignment_id);

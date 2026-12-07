@@ -8,7 +8,7 @@ import CoursePicker from './src/CoursePicker';
 import StudyWorkspace from './src/StudyWorkspace';
 import { gradeQuiz, visibleTasks } from './src/model.mjs';
 import { api } from './src/api';
-import { buildLiveData, calendarTasks, currentTermCourses, CURRENT_TERM } from './src/liveData.mjs';
+import { buildLiveData, calendarTasks, currentTermCourses, CURRENT_TERM, nextStudyAssignment } from './src/liveData.mjs';
 import { createAutoSync } from './src/autoSync.mjs';
 
 const C = { bg: '#F6F7F2', ink: '#253C31', green: '#315F48', muted: '#7C8677', line: '#E5E9DF', soft: '#E9EFDF' };
@@ -252,7 +252,21 @@ function Workspace() {
     </View>;
   }
   function todo() {
+    const assignment = nextStudyAssignment(D.schedule, D.tasks);
+    const reviewCourse = assignment && getCourse(assignment.course);
     return <>
+      <View style={[s.card, s.studyNext]}>
+        <Text accessibilityRole="header" style={s.sectionTitle}>Study next</Text>
+        {reviewCourse ? <>
+          <Text style={s.studyNextTitle}>{assignment.title}</Text>
+          <Text style={s.studyNextDetails}>{reviewCourse.code} · Due {dateLabel(assignment.due)}{assignment.dueTime ? ` at ${assignment.dueTime}` : ''}</Text>
+          <Button title="Start review" icon="arrow-right" primary style={s.studyNextButton} onPress={() => {
+            setCourseId(reviewCourse.id);
+            setMode('review');
+            navigate('study');
+          }} />
+        </> : <Text style={s.studyNextDetails}>No upcoming assignments to review.</Text>}
+      </View>
       <View style={[s.rowBetween,{marginBottom:18}]}>
         <View><Text accessibilityRole="header" style={s.title}>{selectedDate===D.today?'Today':dateLabel(selectedDate)}</Text><Text style={s.caption}>{new Date(selectedDate+'T12:00:00').toLocaleDateString('en-US',{weekday:'long'})}</Text></View>
         <Pressable accessibilityRole="button" accessibilityLabel="Filter to-do courses" style={s.courseFilter} onPress={() => setSheet({type:'todo-courses'})}><Icon name="sliders" size={15} /><Text style={s.buttonText}>{filter==='all'?'All courses':getCourse(filter).code}</Text></Pressable>
@@ -440,6 +454,10 @@ const s = StyleSheet.create({
   calendarWeekday: { fontSize: 11, color: C.muted }, calendarNumber: { fontSize: 20, fontWeight: '600', color: C.ink },
   calendarSelectedText: { color: 'white' }, calendarDot: { width: 4, height: 4, borderRadius: 2 },
   courseFilter: { flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 44, paddingHorizontal: 10, borderRadius: 10, backgroundColor: C.soft },
+  studyNext: { backgroundColor: '#EEF3E7', padding: 16, marginBottom: 22, gap: 6 },
+  studyNextTitle: { fontSize: 18, lineHeight: 24, fontWeight: '600', color: C.ink },
+  studyNextDetails: { fontSize: 13, lineHeight: 19, color: C.green },
+  studyNextButton: { alignSelf: 'flex-start', marginTop: 6 },
   dayTask: { flexDirection: 'row', paddingVertical: 15, paddingRight: 14, backgroundColor: 'white', borderRadius: 13, borderWidth: 1, borderColor: C.line, borderLeftWidth: 4 },
   dayTaskTitle: { fontSize: 15, lineHeight: 22, fontWeight: '500', color: C.ink }, dayTaskType: { fontSize: 11, fontWeight: '600' }, dayDue: { fontSize: 11, color: C.muted },
   safe: { flex: 1, backgroundColor: C.bg, width: '100%', maxWidth: 600, alignSelf: 'center' },
