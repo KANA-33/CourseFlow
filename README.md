@@ -1,5 +1,10 @@
 # CourseFlow
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="frontend/assets/brand/courseflow-icon.svg">
+  <img src="frontend/assets/brand/courseflow-logo.svg" alt="CourseFlow logo" height="80">
+</picture>
+
 CourseFlow is a capstone project that brings Canvas coursework into a single dashboard and turns authorized course materials into study guides and practice quizzes. The current MVP runs locally on Expo Web and Expo Go with one configured Canvas student account.
 
 ## What works today
