@@ -1,64 +1,47 @@
-# AI study integration
+# AI study
 
-The original Study tab now uses the existing teammate AI pipeline. Choose a
-course, choose an accessible Canvas document, optionally enter a topic, and
-click Generate preview, Generate review or Generate practice quiz. Generated
-content is saved per student/course and includes source-page citations. Quiz
-answers are scored on the backend; correct choices are returned only after
-submission. Saved quizzes never include their answer key before submission.
+On the Study tab, choose a course and an accessible Canvas file. Use **Generate preview**, **Generate review**, or **Generate practice quiz**. If you leave the topic blank, the app uses the file title. **Take practice quiz** on a saved review uses that review's source and topic. Study history is saved per student and course. The backend returns correct choices only after quiz submission.
 
-## Configuration and startup
+## Configure generation
 
-The backend reads `OPENAI_API_KEY` from the ignored repository-root `.env` or the
-process environment. Obtain a project key at https://platform.openai.com/api-keys.
-Do not commit it or put it in an Expo public variable. Restart the backend after
-configuring it. The provider uses `text-embedding-3-small` (1536 dimensions) and
-`gpt-4.1-mini` with structured Responses output and `store: false`.
+Set `OPENAI_API_KEY` in the ignored repository-root `.env` or the backend process environment. Restart the API and follow [Canvas development on Web and Expo Go](LOCAL_CANVAS.md) to connect the app. Keep the key out of Expo public variables.
+
+The backend uses OpenAI's `text-embedding-3-small` for 1536-dimensional vectors and `gpt-4.1-mini` for structured generation with `store: false`. File preparation and generation return HTTP 503 when they need a missing key. Opening Study loads source metadata and history. Provider calls begin when the user requests generation.
+
+## Source access and API flow
+
+| Endpoint | Behavior |
+| --- | --- |
+| `GET /api/v1/courses/{course_id}/study-sources` | Lists supported Canvas files and records their metadata locally. When the file list returns 403, the backend checks accessible files referenced by published, unlocked modules. |
+| `POST /api/v1/courses/{course_id}/study-sources/{file_id}/prepare` | Rechecks current file access, downloads up to 25 MiB, extracts text with page or slide references, and indexes chunks. Unchanged chunks reuse existing embeddings. The temporary source file is removed after parsing. |
+| `POST /api/v1/courses/{course_id}/study-content` | Accepts a database `file_id`, a nonempty `topic`, and optionally `content_type` (`preview`, `review`, or `quiz`). The default is `review`. Retrieves authorized chunks, validates citations, and returns the saved result with HTTP 201. |
+| `GET /api/v1/courses/{course_id}/study-content` | Returns up to 30 recent records owned by the current student whose sources are still accessible. Add `/{content_id}` to read one saved result. |
+| `POST /api/v1/courses/{course_id}/study-content/{content_id}/attempts` | Accepts one zero-based choice per question as `{"answers": [...]}`. Saves the score and returns HTTP 201 with per-question correctness and the correct choices. |
+
+The backend checks enrollment and live Canvas file permissions on generation, history reads, and quiz submission. Canvas bearer credentials stay on the Canvas origin during file downloads. Embedding sends extracted text to OpenAI, and generation sends the topic and retrieved excerpts. Use synthetic or approved material for provider testing. Study results and attempts stay in CourseFlow.
+
+Supported files are PDF with readable text, PPTX, TXT, and MD. Image-only scans require OCR, which the current parser does not provide. The Canvas indexing endpoint rejects documents over 1,500 chunks. YouTube links in Study are topic searches.
+
+## Local document commands
+
+For parser and chunking checks with a non-sensitive test file, run from the repository root.
 
 ```sh
-source .venv/bin/activate
-docker compose up -d db
-python -m alembic upgrade head
-python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+python -m scripts.preview_chunks path/to/test-lecture.pdf
 ```
 
-In another terminal run `cd frontend` then `npx expo start --lan`. Use the existing
-web local session or mobile automatic LAN session. Missing provider credentials
-produce a clear 503 message; they never produce sample generated content.
+Use `--size` and `--overlap` to vary the chunk boundaries. This command only prints a preview.
 
-## Flow and permissions
+For the full local pipeline, use a migrated disposable database and a trusted local document mapped to an existing `course_files` record. The [synthetic backend setup](START_HERE.md#synthetic-backend-smoke-check) creates a sample student, course, and file record. Substitute their actual database IDs in the commands below. Indexing and generation require `OPENAI_API_KEY`.
 
-- `GET /api/v1/courses/{id}/study-sources` discovers supported Canvas files and
-  syncs their metadata to existing CourseFile records. If the course file list
-  is forbidden, only unlocked, published module file references are considered.
-- `POST .../study-sources/{file_id}/prepare` rechecks live permissions, downloads
-  the selected document (25 MB bound), extracts PDF/PPTX/TXT/MD text, upserts
-  page-aware chunks and fills missing vectors. Unchanged chunks reuse embeddings.
-  No document file is retained after parsing. Image-only scans require OCR and
-  return an explicit unsupported-text error. Documents over 1500 chunks are refused.
-- The existing `POST .../study-content` performs vector retrieval, source-backed
-  generation and citation validation. `GET .../study-content` lists up to 30 recent
-  records owned by the signed-in user and still authorized by Canvas.
-- `POST .../study-content/{id}/attempts` validates choices, saves the score, and
-  returns per-question correctness and correct choice. It does not submit work
-  to Canvas or modify Canvas grades.
+```sh
+python -m scripts.ingest_document FILE_ID path/to/test-lecture.pdf
+python -m scripts.index_document FILE_ID
+python -m scripts.generate_review USER_ID COURSE_ID FILE_ID "How do loops work?"
+```
 
-The identity adapter uses the existing app session. Course enrollment and live
-Canvas file visibility are checked server-side on generation, history reads and
-quiz submission; the frontend cannot grant itself file access. Canvas bearer
-credentials never follow CDN redirects. The selected document text is sent to
-OpenAI for embedding and retrieved excerpts for generation. No automatic paid
-generation occurs on opening the app. YouTube links are labeled topic searches,
-not verified video recommendations.
+The import saves chunks and page or slide numbers. Indexing fills missing embeddings. Generation prints the saved `study_contents.id`. Use `--type preview` or `--type quiz` for other outputs. These commands are for trusted local operators. The dashboard uses the Canvas-authorized API flow above.
 
-## Validation and limits
+## Verification
 
-Full tests can use a migrated, disposable PostgreSQL/pgvector database through
-`COURSEFLOW_TEST_DATABASE_URL`. Never point test fixtures at the real course DB.
-The synthetic provider flow tests document preparation, all three output types,
-history, answer-key isolation, quiz grading, revoked permissions and invalid
-citations. Live provider quality, billing/quota and model access require a real
-configured key and a separate real generation check.
-
-No PostgreSQL schema migration is added by this integration. SQLite test storage
-uses SQL NULL for absent vectors so missing-embedding queries match PostgreSQL.
+Follow the [database test setup](START_HERE.md#run-tests) for PostgreSQL and pgvector. The synthetic-provider tests cover document preparation, the three study content types, history, quiz scoring, access revocation, and citation validation. Test provider access and result quality separately with an approved file and a real key.

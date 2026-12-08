@@ -1,290 +1,116 @@
-# Local Development Setup
+# Local development setup
 
-This guide explains how to run the **current CourseFlow backend starter** on a local machine. It is intended for teammates cloning the repository for the first time. The live Canvas integration, interactive frontend, and RAG generation APIs are **not** part of the starter yet.
+[Project overview](../README.md) · [Team workflow](TEAM_WORKFLOW.md) · [Roadmap](NEXT_STEPS.md)
 
-[Back to project overview](../README.md) · [Team workflow](TEAM_WORKFLOW.md) · [Development roadmap](NEXT_STEPS.md)
+## Prerequisites
 
-## 1. Prerequisites
-
-| Tool | Recommended requirement | Purpose |
-| --- | --- | --- |
-| Python | 3.11 or 3.12, with `pip` | FastAPI, database tools, document processing |
-| Docker | Docker Desktop or Docker Engine + Compose v2 | Local PostgreSQL service |
-| Git | Available on your command line | Clone the repository and collaborate |
-| Terminal | Windows PowerShell, macOS Terminal, or Linux shell | Run development commands |
-
-Canvas tokens and LLM API keys are **not required** to run the current code. The credentials in `.env.example` and `docker-compose.yml` are for **local development only** and must never be used in production.
-
-## 2. Clone the Repository
-
-```bash
-git clone <repository-url>
-cd <repository-directory>
-```
-
-Replace the placeholders with your team's real repository URL and its directory name. If the remote repository is still empty, the team must commit the agreed starter code before following the remaining steps.
-
-## 3. Create a Python Environment
-
-From the repository root:
-
-```bash
-python -m venv .venv
-```
-
-Activate the environment:
-
-**macOS / Linux**
-
-```bash
-source .venv/bin/activate
-```
-
-**Windows PowerShell**
-
-```powershell
-.\.venv\Scripts\Activate.ps1
-```
-
-If PowerShell prevents running the activation script, you may change the execution policy for the **current shell session only**:
-
-```powershell
-Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-.\.venv\Scripts\Activate.ps1
-```
-
-Alternatively, run commands through `.venv\Scripts\python.exe` without activating the environment. Confirm the active Python and pip versions:
-
-```bash
-python --version
-python -m pip --version
-```
-
-Install dependencies:
-
-```bash
-python -m pip install -r requirements.txt
-```
-
-## 4. Configure Environment Variables
-
-Copy `.env.example` to `.env`:
-
-**macOS / Linux**
-
-```bash
-cp .env.example .env
-```
-
-**Windows PowerShell**
-
-```powershell
-Copy-Item .env.example .env
-```
-
-The starter's local development settings are:
-
-```dotenv
-APP_ENV=development
-DATABASE_URL=postgresql+psycopg://courseflow:courseflow_local@localhost:5432/courseflow
-```
-
-The database URL matches the development credentials in `docker-compose.yml`. The repository's `.gitignore` excludes `.env`. **Never commit actual secrets or student data.**
-
-## 5. Start PostgreSQL
-
-Ensure Docker Desktop or the Docker daemon is running, then execute:
-
-```bash
-docker compose up -d db
-```
-
-Check the container and logs:
-
-```bash
-docker compose ps
-docker compose logs db --tail=50
-```
-
-The Compose service is named `db` and uses the `pgvector/pgvector:pg16` image. This image reserves the option to add embeddings later; **the current app does not implement embedding generation or vector search**. PostgreSQL is bound to local address `127.0.0.1:5432` by default.
-
-## 6. Apply Database Migrations
-
-```bash
-alembic upgrade head
-```
-
-Verify the installed revision:
-
-```bash
-alembic current
-```
-
-The initial migration defines 10 application tables:
-
-`users`, `courses`, `enrollments`, `assignments`, `modules`, `course_files`, `study_tasks`, `study_contents`, `document_chunks`, and `quiz_attempts`.
-
-Alembic also maintains its own `alembic_version` table. The migration files are included in the repository; **successful application to a running database still needs to be verified on your machine**.
-
-### Optional: Seed Synthetic Demo Data
-
-```bash
-python -m scripts.seed_demo
-```
-
-This script creates fictional course/assignment records for development. It does **not** contact Canvas, and it is designed to be safe to rerun without duplicating its example records.
-
-## 7. Run the FastAPI Server
-
-```bash
-uvicorn app.main:app --reload
-```
-
-Open the following local endpoints:
-
-| Endpoint | Purpose |
+| Tool | Version or purpose |
 | --- | --- |
-| <http://127.0.0.1:8000/docs> | Interactive API documentation |
-| <http://127.0.0.1:8000/api/v1/health> | Basic service health check |
-| <http://127.0.0.1:8000/api/v1/health/db> | Database connectivity check |
+| Git | Clone the repository |
+| Python | 3.12 matches backend CI. Python 3.11 is also suitable for local development. |
+| Docker | Docker Desktop or Docker Engine with Docker Compose v2 |
+| Node.js and npm | For the Expo frontend, use Node 22.13 or later in the 22.x line. |
 
-If PostgreSQL is unavailable, `/health/db` may return HTTP 503. The basic `/health` endpoint does not require a database connection.
+Clone the repository if you do not have it locally.
 
-At this stage, the starter does **not** expose live Canvas synchronization, dashboard course queries, or AI generation APIs.
+```sh
+git clone https://github.com/KANA-33/CourseFlow.git
+cd CourseFlow
+```
 
-## 8. Run Automated Tests
+## Install and configure the backend
 
-```bash
+Run commands from the repository root. Copy the example environment file only when setting up a new checkout.
+
+**Windows PowerShell**
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+```
+
+If Windows blocks script activation, use `.\.venv\Scripts\python.exe` in place of `python`.
+For the frontend, use `npm.cmd` and `npx.cmd` if PowerShell blocks the corresponding scripts.
+
+**macOS or Linux**
+
+```sh
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+test -f .env || cp .env.example .env
+```
+
+The default `DATABASE_URL` uses `localhost:5432`, where the Compose database listens on loopback. Keep the repository-root `.env` private. Health checks and synthetic API checks run without Canvas or OpenAI credentials.
+
+## Start PostgreSQL and FastAPI
+
+```sh
+docker compose up -d db
+docker compose ps db
+```
+
+Wait for the PostgreSQL 16 service with pgvector to report healthy before applying the migrations.
+
+```sh
+python -m alembic upgrade head
+python -m alembic current
+```
+
+The current migration head is `0003_canvas_sync_state`. The preceding migration adds the pgvector extension and the document embedding column.
+
+Start the API on loopback.
+
+```sh
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+| Check | Expected result |
+| --- | --- |
+| [FastAPI docs](http://127.0.0.1:8000/docs) | Interactive API reference for the running checkout |
+| [Service health](http://127.0.0.1:8000/api/v1/health) | HTTP 200 when the API is running |
+| [Database health](http://127.0.0.1:8000/api/v1/health/db) | HTTP 200 when PostgreSQL is reachable. If it returns 503, check `DATABASE_URL` and `docker compose logs db --tail=50`. |
+
+## Choose an integration path
+
+- **Synthetic backend smoke check.** Follow the section below to exercise enrolled course and task APIs without a school account.
+- **Canvas dashboard on a browser or phone.** Follow [Canvas development on Web and Expo Go](LOCAL_CANVAS.md) for the Canvas credentials, initial sync, and platform-specific startup commands.
+- **AI study with Canvas or a trusted local file.** Follow [AI study](AI_STUDY.md) for provider configuration, generation, and offline document tooling.
+
+### Synthetic backend smoke check
+
+Use a local development database dedicated to the synthetic demo. After applying migrations, insert the repeatable sample records and look up the synthetic user's database ID.
+
+```sh
+python -m scripts.seed_demo
+docker compose exec db psql -U courseflow -d courseflow -c "SELECT id FROM users WHERE canvas_base_url = 'https://canvas.example.invalid' AND canvas_user_id = 'demo-user';"
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+The SQL command assumes the default Compose database. If you configured another database, run the query against that database. In the root `.env` set `DEVELOPMENT_USER_ID` to the returned ID and `DEVELOPMENT_API_TOKEN` to the generated secret. Keep `APP_ENV=development` and restart the API after changing `.env`.
+
+In the local [FastAPI docs](http://127.0.0.1:8000/docs), use **Authorize** with the development token. Try `GET /api/v1/courses` and the assignment endpoint for the returned course ID. You should see the synthetic Python course and homework. You can create and update a personal task with `POST /api/v1/tasks` and `PATCH /api/v1/tasks/{task_id}`. The synthetic data supports these API checks. The live dashboard and AI source picker need a configured Canvas account.
+
+## Run tests
+
+Run the backend tests from the repository root.
+
+```sh
 python -m pytest -q
 ```
 
-The current suite contains basic unit tests and lightweight API checks. It does not require a live Canvas account, an LLM service, or a running PostgreSQL instance. Passing these tests is **not** equivalent to passing full Canvas/RAG integration tests.
+Tests that need PostgreSQL skip when `COURSEFLOW_TEST_DATABASE_URL` is unset. To run them, use a separate disposable PostgreSQL database with pgvector. Set both `DATABASE_URL` and `COURSEFLOW_TEST_DATABASE_URL` to the disposable database's SQLAlchemy URL for this shell before running the migrations and tests.
 
-GitHub Actions also runs the document pipeline tests against a fresh PostgreSQL
-database with pgvector. To reproduce this locally, create a separate test
-database and set both `DATABASE_URL` and `COURSEFLOW_TEST_DATABASE_URL` to its
-SQLAlchemy connection URL, then run:
-
-```bash
+```sh
 python -m alembic upgrade head
 python -m alembic check
-python -m pytest -q tests/integration
+python -m pytest -q
 ```
 
-The integration tests generate synthetic PDFs and use deterministic vectors and
-study content. They roll back test data and require no API key.
+The tests use synthetic data and mocked providers. Keep the test database separate from any local Canvas account data. The [backend CI workflow](../.github/workflows/tests.yml) shows the automated database setup. See the [frontend test and build commands](../frontend/README.md#verification) for the Expo app.
 
-## 9. Preview Document Extraction and Chunking
+## Stop local services
 
-Use non-sensitive test documents:
-
-```bash
-python -m scripts.preview_chunks path/to/lecture.pdf
-python -m scripts.preview_chunks path/to/slides.pptx --size 800 --overlap 100
-```
-
-Supported input types are `.pdf` (with extractable text), `.pptx`, `.txt`, and `.md`. Older `.ppt` files and scanned/image-only PDFs requiring OCR are not currently supported.
-
-`--size` controls the target chunk length in characters; `--overlap` controls shared characters between adjacent chunks and must be smaller than `--size`. The tool prints extraction/chunk information and previews. It does **not** write chunks to the database, generate embeddings, or call an LLM.
-
-## 10. Import a Local Document
-
-Apply the migrations first. Use a trusted local document that belongs to an existing
-`course_files` record, then pass that record's database ID and the document path:
-
-```bash
-python -m scripts.ingest_document <file_id> path/to/test-lecture.pdf
-```
-
-A successful import stores text and original page or slide numbers in
-`document_chunks` and marks the file as `ready`. Reimporting the same document
-with the same settings keeps the existing rows. If parsing or writing fails,
-the previous saved chunks and status are preserved.
-
-### Index Chunks for Similarity Search
-
-Use a PostgreSQL server with pgvector installed, such as the Compose service. Apply
-the migrations, set `OPENAI_API_KEY` in your local environment, then run:
-
-```bash
-python -m scripts.index_document <file_id>
-```
-
-The command sends chunk text to OpenAI's `text-embedding-3-small` model and
-stores its 1536-dimensional vectors. Use a synthetic test file or material
-approved for this provider. Re-running the command skips existing embeddings.
-Retrieval checks enrollment and requires file IDs from the application's
-authorization layer. The service uses exact cosine search within that scope.
-
-### Generate a Review for an Indexed Test File
-
-On a local test database, use an enrolled demo user and an indexed file that you
-have approved for OpenAI processing:
-
-```bash
-python -m scripts.generate_review <user_id> <course_id> <file_id> "How do loops work?"
-```
-
-The command prints the saved `study_contents.id`. The stored JSON includes the
-summary and citations with the retrieved chunk ID, file ID, and source page.
-Application callers can read it with `app.ai.review.get_review` using a trusted
-user identity and current file authorization. The command is for trusted local
-operators. An application endpoint needs authenticated identity and server-side
-file authorization before calling this service.
-
-Pass `--type preview` for a pre-class guide or `--type quiz` for a multiple-choice
-quiz. Application callers can use `get_quiz_questions` to show prompts and
-choices without answer keys, then call `submit_quiz` with one zero-based choice
-index per question. The service calculates and saves the score in
-`quiz_attempts` within the caller's transaction.
-
-### Study Content API
-
-`POST /api/v1/courses/{course_id}/study-content` accepts `file_id` and
-`topic` and returns saved content with HTTP 201. Specify `content_type` as
-`preview`, `review`, or `quiz`. Requests without it generate a review.
-Read a saved item with `GET /api/v1/courses/{course_id}/study-content/{content_id}`.
-Each result includes its content type, title, file ID, and citations with the
-original source pages. Quiz results include only the prompts and choices.
-
-Submit one zero-based choice index per question as `{"answers": [...]}` to
-`POST /api/v1/courses/{course_id}/study-content/{content_id}/attempts`. The
-server grades and saves the attempt, then returns its ID, score, and maximum
-score with HTTP 201.
-
-Production callers need a login integration for
-`app.api.access.get_authenticated_user_id` and a server-side file authorization
-provider for `get_authorized_file_ids`. The default identity dependency returns
-401 and the default file dependency grants no access. The PostgreSQL integration
-test supplies both dependencies in-process and mocks OpenAI.
-
-## 11. Troubleshooting
-
-| Problem | Suggested fix |
-| --- | --- |
-| `python` command not found | Verify Python installation; on Windows try `py -3.12` |
-| `docker compose` cannot connect | Start Docker Desktop or check that the Docker daemon is running |
-| Port 5432 already in use | Stop another local PostgreSQL process or coordinate Compose and `.env` port changes |
-| Database connection fails | Verify `.env`, container status, and `/api/v1/health/db` |
-| `alembic` command not found | Activate your environment and install `requirements.txt` |
-| `ModuleNotFoundError: app` | Run commands from the repository root |
-| PowerShell blocks activation | Use the session-scoped command above, or run the environment's Python directly |
-| No extracted PDF text | Confirm that the PDF contains a text layer; OCR is not implemented |
-
-## 12. Stop Local Services
-
-Stop Uvicorn with `Ctrl+C`, then stop the database container:
-
-```bash
-docker compose down
-```
-
-This normally preserves the PostgreSQL volume. **Avoid `docker compose down -v` unless you intentionally want to delete the database volume and all its data.**
-
-## 13. Where to Contribute Next
-
-- **Database and AI:** `app/db/`, `app/ai/`, `migrations/`
-- **Canvas integration:** planned `app/canvas/`, using normalized types in `app/schemas/canvas.py`
-- **Frontend:** `frontend/` (currently a placeholder)
-- **Team collaboration:** [TEAM_WORKFLOW.md](TEAM_WORKFLOW.md)
-- **Delivery milestones:** [NEXT_STEPS.md](NEXT_STEPS.md)
+Stop the Uvicorn and Expo processes with `Ctrl+C`, then run `docker compose down`. The Compose database volume is preserved by this command.
