@@ -219,7 +219,15 @@ def create_review(
         if counts.get(key,0)<maximum:
             leaders.append(chunk);counts[key]=counts.get(key,0)+1
         if len(leaders)>=16:break
-    chunks=list({chunk.id:chunk for chunk in [*leaders,*chunks]}.values())[:32]
+    # Reserve space for opening context, then present selected matches by relevance.
+    selected = {chunk.id: chunk for chunk in leaders}
+    for chunk in chunks:
+        if len(selected) >= 32:
+            break
+        selected[chunk.id] = chunk
+    ranked = [chunk for chunk in chunks if chunk.id in selected]
+    ranked_ids = {chunk.id for chunk in ranked}
+    chunks = ranked + [chunk for chunk in leaders if chunk.id not in ranked_ids]
     sources: list[ReviewSource] = [
         {"chunk_id": chunk.id, "text": chunk.chunk_text,"document":db.get(CourseFile,chunk.file_id).filename,"section":chunk.source_page} for chunk in chunks
     ]
