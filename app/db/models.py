@@ -25,6 +25,30 @@ class User(Base):
     email: Mapped[str | None] = mapped_column(String(255))
 
 
+class AccountCredential(Base):
+    __tablename__ = 'account_credentials'
+    user_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    email: Mapped[str] = mapped_column(String(254), unique=True)
+    password_hash: Mapped[str] = mapped_column(String(255))
+    active: Mapped[bool] = mapped_column(default=True, server_default='true')
+
+
+class AccountSession(Base):
+    __tablename__ = 'account_sessions'
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey('account_credentials.user_id', ondelete='CASCADE'), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AuthRateBucket(Base):
+    __tablename__ = 'auth_rate_buckets'
+    bucket_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    count: Mapped[int] = mapped_column(Integer)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
 class Course(Base):
     __tablename__ = "courses"
     __table_args__ = (UniqueConstraint("canvas_base_url", "canvas_course_id", name="uq_courses_canvas"),)

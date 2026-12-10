@@ -32,6 +32,7 @@ def valid_mobile_session(value,settings):
 @router.post('/session')
 def mobile_session(request:Request,response:Response):
     settings=get_settings()
+    if settings.account_auth_enabled:raise HTTPException(403,'Use account sign-in')
     host=request.client.host if request.client else ''
     if settings.app_env!='development' or not settings.mobile_access_enabled or not lan_client(host) or request.headers.get('origin'):
         raise HTTPException(403,'Mobile access is available only on the local network')

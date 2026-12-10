@@ -1,5 +1,5 @@
 from functools import lru_cache
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -13,6 +13,9 @@ class Settings(BaseSettings):
     cors_origins: list[str] = []
     local_browser_session: bool = False
     mobile_access_enabled: bool = False
+    account_auth_enabled: bool = False
+    auth_session_seconds: int = Field(default=3600,ge=60,le=86400)
+    auth_allow_loopback_http: bool = False
     # Local-only default. Configure DATABASE_URL explicitly in hosted deployments.
     database_url: str = (
         "postgresql+psycopg://courseflow:courseflow_local@localhost:5432/courseflow"

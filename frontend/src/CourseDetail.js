@@ -49,7 +49,7 @@ export default function CourseDetail({ data: D, course, onMaterial, section, onS
   useEffect(()=>{
     let active=true;
     if(view==='syllabus'){
-      setSyllabusError('');api.syllabus(course.id).then(value=>{if(active)setSyllabus(value);}).catch(error=>{if(active)setSyllabusError(error.message);});
+      setSyllabus(null);setSyllabusError('');api.syllabus(course.id).then(value=>{if(active)setSyllabus(value);}).catch(error=>{if(active)setSyllabusError(error.message);});
     }
     if(view==='materials'){
       setFileError('');api.files(course.id).then(value=>{if(active)setFileList(value);}).catch(error=>{if(active)setFileError(error.message);});
@@ -105,9 +105,21 @@ export default function CourseDetail({ data: D, course, onMaterial, section, onS
 
     {view === 'syllabus' && <>
       {syllabusError?<Text accessibilityRole="alert" style={s.empty}>{syllabusError}</Text>:!syllabus?<Text style={s.empty}>Loading syllabus…</Text>:<View style={s.card}>
-        <Text selectable style={[s.materialTitle,{padding:18}]}>{syllabus.text || 'No syllabus text posted in Canvas.'}</Text>
-        {syllabus.links.map((link,index)=><Pressable accessibilityRole="link" accessibilityLabel={link.title} key={index} style={s.materialRow} onPress={()=>Linking.openURL(link.url).catch(()=>setSyllabusError('Could not open this resource.'))}>
-          <Icon name="external-link"/><Text style={[s.materialTitle,{flex:1}]}>{link.title}</Text></Pressable>)}
+        {syllabus.warnings?.map((warning,index)=><Text key={index} style={[s.empty,{padding:18}]}>{warning}</Text>)}
+        {[
+          ['course_name', 'Course name'], ['professor', 'Professor'], ['email', 'Email'],
+          ['class_time', 'Class time'], ['office_hours', 'Office hours'],
+        ].map(([key,label]) => <View key={key} style={{padding:18,borderBottomWidth:key==='office_hours'?0:1,borderBottomColor:line}}>
+          <Text style={{color:muted,fontSize:13,marginBottom:6}}>{label}</Text>
+          <Text selectable style={[s.materialTitle,{lineHeight:24}]}>{syllabus.summary?.[key] || (key==='course_name'?course.name:(syllabus.warnings?.length?'Unavailable — linked syllabus could not be read':'Not listed in syllabus'))}</Text>
+        </View>)}
+        {syllabus.sources?.map((source,index)=><Pressable key={source.url+index} accessibilityRole="link" accessibilityLabel={source.title} style={s.materialRow}
+          onPress={()=>Linking.openURL(source.url).catch(()=>setSyllabusError('Could not open this syllabus.'))}>
+          <Icon name="file-text"/><Text style={[s.materialTitle,{flex:1}]}>{source.title}</Text><Icon name="external-link"/>
+        </Pressable>)}
+        {syllabus.open_url&&<Pressable accessibilityRole="link" style={s.materialRow} onPress={()=>Linking.openURL(syllabus.open_url).catch(()=>setSyllabusError('Could not open Canvas syllabus.'))}>
+          <Icon name="external-link"/><Text style={s.materialTitle}>View syllabus in Canvas</Text>
+        </Pressable>}
       </View>}
     </>}
 

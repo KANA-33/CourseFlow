@@ -10,6 +10,8 @@ from app.canvas.client import CanvasClient
 from app.canvas.content import pdf_preview, readable_html, safe_link
 from app.canvas.visibility import resource_ids
 from app.canvas.grades import read_grades
+from app.canvas.syllabus_reader import read_syllabus
+from app.canvas.timetable import class_schedule
 from sqlalchemy import select
 from app.core.config import get_settings
 from app.db.models import Assignment, Course, Module, User
@@ -80,9 +82,12 @@ def file_content(client,course,file_id):
 @router.get('/syllabus')
 def syllabus(course_id:int,db:DB,user_id:Identity):
     with authorized_canvas(db,user_id,course_id) as (client,course):
-        raw=client.get(f'courses/{quote(course.canvas_course_id,safe="")}?include[]=syllabus_body')
-        return {'title':'Syllabus',**readable_html(raw.get('syllabus_body'),client.origin),
-                'open_url':f'{client.origin}/courses/{course.canvas_course_id}/assignments/syllabus'}
+        raw=client.get(f'courses/{quote(course.canvas_course_id,safe="")}?include[]=syllabus_body&include[]=term')
+        result=read_syllabus(client,course.canvas_course_id,raw,raw.get('name') or course.name)
+        term=raw.get('term') or {}
+        result['class_schedule']=class_schedule(result['summary']['class_time'],raw.get('time_zone'),
+            raw.get('start_at') or term.get('start_at'),raw.get('end_at') or term.get('end_at'))
+        return result
 
 
 @router.get('/modules/{module_id}/items')

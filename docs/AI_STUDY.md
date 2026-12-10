@@ -45,3 +45,58 @@ The import saves chunks and page or slide numbers. Indexing fills missing embedd
 ## Verification
 
 Follow the [database test setup](START_HERE.md#run-tests) for PostgreSQL and pgvector. The synthetic-provider tests cover document preparation, the three study content types, history, quiz scoring, access revocation, and citation validation. Test provider access and result quality separately with an approved file and a real key.
+
+## Dated class pages and linked readings
+
+Study also lists Page items in published, unlocked Canvas modules. These use a
+stable `page:` source identifier in the existing course_files table; no schema
+change is needed. Authorization rechecks current module access for listing,
+preparation, generation and history. The selected page is read live and rejects
+locked or unpublished content.
+
+`GET /api/v1/courses/{course_id}/study-sources/{file_id}/content` returns the class
+instructions and original reading links. Preparation indexes the page plus up to
+six directly linked readings or course files. Public HTTPS retrieval uses bounded
+downloads and redirects, excludes private-network targets, and never forwards
+Canvas credentials externally. Unavailable articles are reported, not invented.
+For class-page citations, section 1 is the class page and later sections identify
+linked readings. The existing preview/review/quiz pipeline uses these chunks.
+
+The material picker orders dated pages chronologically. Preview starts with the
+nearest upcoming date; Review starts with the most recent past date. Users can
+select any accessible class or file manually.
+
+## Structured learning workflow
+
+Preview uses one selected class/document. Review may include up to eight authorized,
+indexed sources from the same course. Each structured concept, reading-guide item,
+checklist item, comparison, example, misconception, model answer and next step
+references validated source chunk IDs. New provider schemas require all sections;
+unsupported comparisons/examples can be empty. Legacy saved content remains readable.
+
+Before generation the UI calls `GET .../study-sources/{id}/scope`. This reads the
+selected material and bounded linked readings without calling OpenAI. It displays
+coverage and warnings; a second explicit click generates content. The scope includes
+a content fingerprint. Rechecking materials flags saved content with changed source
+text or a different selected range. New results retain per-source fingerprints and
+material titles in the existing JSON payload, without a schema migration.
+
+Preview presents overview, objectives, 3–5 introductory concepts, required/optional
+reading guidance, preparation questions and an interactive before-class checklist.
+Review presents summary, concepts, comparisons, applications, misconceptions,
+recall questions with answers hidden until requested, and specific next steps.
+The generator must not invent instructor statements or exam priorities.
+
+A practice quiz started from a Review sends `review_id` and the exact source range.
+The backend verifies the Review owner, course and current source permissions and
+passes its content as data to the quiz generator. Correct choices and explanations
+are withheld from the question response. Submission returns explanations, topic,
+citations and targeted re-study guidance. This does not claim overall mastery.
+
+## Related YouTube videos
+
+Preview and Review offer **Find related videos** after a guide has been generated. The backend searches using the guide's academic concepts, preferring English explanations and lectures, and returns up to two complementary videos. Search runs only when requested, using the configured backend OpenAI key (`gpt-5-mini` with web search); it does not require a YouTube API key.
+
+Only video IDs present in the search sources are eligible. YouTube oEmbed verifies availability and supplies the title. The UI shows only two title links that open the original videos, including when older cached results contain three videos. Matching uses search information and metadata, not full video transcripts. Weak, duplicate, unavailable, and unverified candidates are omitted; the result may contain fewer than two videos.
+
+`POST /api/v1/courses/{course_id}/study-content/{content_id}/videos` enforces the saved guide's ownership and current source access. Nonempty results are cached with the guide for 24 hours. Search failures show a retry option without replacing the guide.

@@ -30,6 +30,7 @@ def valid_session(value, settings):
 @router.post("/api/v1/development/session", status_code=204)
 def local_session(request: Request, response: Response):
     settings = get_settings()
+    if settings.account_auth_enabled:raise HTTPException(403,'Use account sign-in')
     try:
         loopback = request.client is not None and ip_address(request.client.host).is_loopback
     except ValueError:

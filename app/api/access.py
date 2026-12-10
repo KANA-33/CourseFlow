@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.api.coursework import development_user
 from app.api.course_content import authorized_canvas
-from app.canvas.study_sources import accessible_files
+from app.canvas.study_sources import accessible_files, accessible_pages
 from app.db.models import CourseFile
 from app.db.session import get_db
 
@@ -24,5 +24,5 @@ def get_authorized_file_ids(
 ) -> frozenset[int]:
     """Resolve files the authenticated user may access in this course."""
     with authorized_canvas(db,user_id,course_id) as (client,course):
-        ids=[str(file['id']) for file in accessible_files(client,course)]
+        ids=[str(file['id']) for file in accessible_files(client,course)+accessible_pages(client,course)]
     return frozenset(db.scalars(select(CourseFile.id).where(CourseFile.course_id==course_id,CourseFile.canvas_file_id.in_(ids))))
