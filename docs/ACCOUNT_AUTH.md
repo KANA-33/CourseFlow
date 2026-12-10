@@ -22,6 +22,9 @@ Each browser login rotates its previous session. Database counters allow 10
 login attempts per email and 30 per IP per fixed 15-minute window. Invalid login
 responses do not disclose whether an email exists; validation never echoes passwords.
 The frontend clears native tokens and returns to sign-in on authenticated 401s.
+Each new web page load or refresh starts at the sign-in form. The frontend does
+not restore access from an existing session cookie; successful login is required
+before it mounts the workspace and requests course data.
 
 ## First account
 

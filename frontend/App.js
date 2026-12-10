@@ -631,27 +631,14 @@ function AccountAccess() {
   const [creatingAccount,setCreatingAccount]=useState(false);
   const [displayName,setDisplayName]=useState('');
   const [confirmPassword,setConfirmPassword]=useState('');
+  // Authentication is confirmed only by a successful login in this page load.
   const [signedIn, setSignedIn] = useState(false);
-  const [restoring, setRestoring] = useState(Platform.OS === 'web');
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const [signOutError, setSignOutError] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const submitting = useRef(false);
-
-  useEffect(() => {
-    if (Platform.OS !== 'web') return;
-    let active = true;
-    api.profile().then(() => {
-      if (active) setSignedIn(true);
-    }).catch(() => {
-      // A missing or expired browser session leaves the sign-in screen available.
-    }).finally(() => {
-      if (active) setRestoring(false);
-    });
-    return () => { active = false; };
-  }, []);
 
   async function signIn() {
     if (submitting.current) return;
@@ -708,9 +695,7 @@ function AccountAccess() {
   useEffect(()=>signedIn?api.onSessionExpired(sessionExpired):undefined,[signedIn,sessionExpired]);
 
   return <>
-    {restoring
-      ? <SafeAreaView style={s.safe}><Text accessibilityRole="status" style={s.empty}>Checking your session…</Text></SafeAreaView>
-      : signedIn
+    {signedIn
       ? <CanvasAccess onSignOut={signOut} onSessionExpired={sessionExpired} signingOut={pending} signOutError={signOutError} />
       : <SafeAreaView style={s.safe}>
         <StatusBar style="dark" />
