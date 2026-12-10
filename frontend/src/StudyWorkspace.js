@@ -1,13 +1,14 @@
 import React,{useEffect,useRef,useState} from 'react';
-import {Linking,Pressable,ScrollView,StyleSheet,Text,TextInput,View} from 'react-native';
-import Feather from '@expo/vector-icons/Feather';
+import {ActivityIndicator,Linking,Pressable,ScrollView,StyleSheet,Text,TextInput,View} from 'react-native';
 import {api} from './api';
+import Feather from '@expo/vector-icons/Feather';
 import LearningPlan from './LearningPlan';
 import {orderStudySources,preferredStudySource} from './studySources.mjs';
+import {Animated,Chevron,PressableScale,ScreenTransition,enter,haptic,leave} from './motion';
 
 const labels={preview:'Preview',review:'Review',quiz:'Practice quiz'};
-function Button({title,onPress,disabled,active,secondary}){
-  return <Pressable accessibilityRole="button" accessibilityLabel={title} disabled={disabled} onPress={onPress} style={[s.button,active&&s.active,secondary&&s.secondary,disabled&&{opacity:.5}]}><Text style={[s.buttonText,active&&{color:'white'}]}>{title}</Text></Pressable>;
+function Button({title,onPress,disabled,active,secondary,scaleTo=0.97}){
+  return <PressableScale scaleTo={scaleTo} accessibilityRole="button" accessibilityLabel={title} disabled={disabled} onPress={onPress} style={({pressed})=>[s.button,s.colorTransition,active&&s.active,secondary&&s.secondary,disabled?{opacity:.5}:pressed&&{opacity:.85}]}><Animated.Text style={[s.buttonText,s.textTransition,active&&{color:'white'}]}>{title}</Animated.Text></PressableScale>;
 }
 
 export default function StudyWorkspace({course,mode,onChooseCourse}){
@@ -89,10 +90,10 @@ export default function StudyWorkspace({course,mode,onChooseCourse}){
       setProgress(`Generating ${labels[type].toLowerCase()}…`);
       const value=await api.generateStudy(course.id,{file_id:file.id,topic:studyTopic,content_type:type,additional_file_ids:ids.filter(id=>id!==file.id),...(review?{review_id:review.id}:{})});
       if (alive.current) {
-        if (currentMode.current === mode) choose(value, review);
+        if (currentMode.current === mode) { choose(value, review); haptic.success(); }
         setHistory(current => [value, ...current.filter(entry => entry.id !== value.id)].slice(0,30));
       }
-    }catch(e){if(alive.current)setError(e.message);}
+    }catch(e){if(alive.current){setError(e.message);haptic.error();}}
     finally{inflight.current=false;if(alive.current){setBusy(false);setProgress('');}}
   }
   async function findVideos(){
@@ -113,8 +114,8 @@ export default function StudyWorkspace({course,mode,onChooseCourse}){
     inflight.current=true;setBusy(true);setError('');
     try{
       const value=await api.submitStudyQuiz(course.id,result.id,result.questions.map((_,i)=>answers[i]));
-      if(alive.current)setScore(value);
-    }catch(e){if(alive.current)setError(e.message);}
+      if(alive.current){setScore(value);haptic.success();}
+    }catch(e){if(alive.current){setError(e.message);haptic.error();}}
     finally{inflight.current=false;if(alive.current)setBusy(false);}
   }
   const selected=sources.find(f=>f.id===source);
@@ -123,18 +124,18 @@ export default function StudyWorkspace({course,mode,onChooseCourse}){
   const stale=result&&selectedIds.some(id=>materialScopes[id]&&result.plan?.source_fingerprints?.[id]!==materialScopes[id].fingerprint);
   const shown=history.filter(item=>item.file_id===source&&(mode==='preview'?item.content_type==='preview':item.content_type!=='preview'));
   const canQuizReview = result?.content_type === 'review' && sources.some(file => file.id === result.file_id);
-  return <View style={{gap:14}}>
-    <Pressable accessibilityRole="button" accessibilityLabel="Choose course" onPress={onChooseCourse} disabled={busy}><Text style={s.title}>{course?.code || 'Choose a course'}</Text><Text style={s.muted}>{course?.name}</Text></Pressable>
+  return <ScreenTransition screenKey={mode} skipInitial style={{gap:14}}>
+    <Pressable accessibilityRole="button" accessibilityLabel="Choose course" onPress={onChooseCourse} disabled={busy} style={({pressed})=>pressed&&{opacity:.55}}><Text style={s.title}>{course?.code || 'Choose a course'}</Text><Text style={s.muted}>{course?.name}</Text></Pressable>
     <View style={s.card}>
       <Text accessibilityRole="header" style={s.label}>Pick a class or file to study</Text>
       {loading?<Text style={s.muted}>Loading class pages and documents…</Text>:sources.length?<>
         <Pressable accessibilityRole="button" accessibilityLabel={selected ? `Choose study material. Selected: ${selected.title}` : 'Choose study material'}
           accessibilityState={{ expanded: showFiles, disabled: busy }} disabled={busy}
-          onPress={()=>setShowFiles(value=>!value)} style={[s.button,s.filePicker,busy&&{opacity:.5}]}>
+          onPress={()=>setShowFiles(value=>!value)} style={({pressed})=>[s.button,s.filePicker,busy?{opacity:.5}:pressed&&{opacity:.7}]}>
           <Text style={[s.buttonText,s.fileName]}>{selected?.title || 'Choose study material'}</Text>
-          <Feather name={showFiles?'chevron-up':'chevron-down'} size={18} color="#315F48" />
+          <Chevron open={showFiles} size={18} color="#315F48" />
         </Pressable>
-        {showFiles&&<ScrollView style={{maxHeight:240}} nestedScrollEnabled>{sources.map(file=><Pressable key={file.id} disabled={busy} accessibilityRole="radio" accessibilityState={{checked:source===file.id}} accessibilityLabel={file.title} onPress={()=>{setSource(file.id);setShowFiles(false);}} style={[s.source,source===file.id&&s.selected]}><Text style={s.body}>{source===file.id?'● ':'○ '}{file.title}{file.kind==='Page'?' · Class page':''}</Text></Pressable>)}</ScrollView>}
+        {showFiles&&<Animated.View entering={enter.reveal} exiting={leave.fade}><ScrollView style={{maxHeight:240}} nestedScrollEnabled>{sources.map(file=><Pressable key={file.id} disabled={busy} accessibilityRole="radio" accessibilityState={{checked:source===file.id}} accessibilityLabel={file.title} onPress={()=>{if(source!==file.id)haptic.select();setSource(file.id);setShowFiles(false);}} style={({pressed})=>[s.source,s.colorTransition,source===file.id&&s.selected,pressed&&{opacity:.6}]}><Text style={s.body}>{source===file.id?'● ':'○ '}{file.title}{file.kind==='Page'?' · Class page':''}</Text></Pressable>)}</ScrollView></Animated.View>}
       </>:<Text style={s.muted}>No accessible class pages or documents found. Check Materials for this course.</Text>}
     </View>
     {mode==='review'&&sources.length>1&&<View style={s.card}>
@@ -174,9 +175,9 @@ export default function StudyWorkspace({course,mode,onChooseCourse}){
         <Button title={!scopeReady?'Check materials':result?.content_type===mode?(mode==='preview'?'Update preview':'Update review'):(mode==='preview'?'Generate preview':'Generate review')} disabled={busy||pageLoading||!!pageError} active onPress={()=>generate(mode)}/>
       </View>
     </>}
-    {!!progress&&<Text accessibilityRole="alert" style={s.body}>{progress}</Text>}
-    {!!error&&<Text accessibilityRole="alert" style={s.error}>{error}</Text>}
-    {result&&<View style={s.card}><Text style={s.muted}>{labels[result.content_type]} · AI generated</Text><Text style={s.title}>{result.title}</Text>
+    {!!progress&&<Animated.View key={progress} entering={enter.fade} style={s.progress}><ActivityIndicator size="small" color="#315F48"/><Text accessibilityRole="alert" style={[s.body,{flex:1}]}>{progress}</Text></Animated.View>}
+    {!!error&&<Animated.Text entering={enter.reveal} accessibilityRole="alert" style={s.error}>{error}</Animated.Text>}
+    {result&&<Animated.View key={`${result.id}:${score?'scored':''}`} entering={enter.rise} style={s.card}><Text style={s.muted}>{labels[result.content_type]} · AI generated</Text><Text style={s.title}>{result.title}</Text>
       {result.content_type==='review'&&<>
         <Text selectable style={s.body}>{result.summary}</Text>
         {canQuizReview && <Button title={!(result.plan?.source_file_ids||[result.file_id]).every(id=>materialScopes[id])?'Check quiz materials':'Take practice quiz'} active disabled={busy} onPress={() => generate('quiz', result)} />}
@@ -185,9 +186,9 @@ export default function StudyWorkspace({course,mode,onChooseCourse}){
       {['preview','review'].includes(result.content_type)&&<LearningPlan key={result.id} result={result} sources={sources}/>}
       {result.content_type==='quiz'&&<>
         {score ? <>
-          <View style={s.scorePanel}>
+          <Animated.View entering={enter.pop_in} style={s.scorePanel}>
             <Text accessibilityRole="alert" style={s.title}>Score: {score.score} / {score.max_score}</Text>
-          </View>
+          </Animated.View>
           {(score.feedback || []).map((item, index) => {
             const question = result.questions[index];
             return <View key={index} style={s.quizFeedback}>
@@ -200,7 +201,7 @@ export default function StudyWorkspace({course,mode,onChooseCourse}){
             </View>;
           })}
         </> : <>
-          {result.questions.map((q,i)=><View key={i} style={{gap:7,marginVertical:12}}><Text style={s.label}>{i+1}. {q.prompt}</Text>{q.choices.map((text,index)=><Button key={index} title={`${String.fromCharCode(65+index)}. ${text}`} disabled={busy} active={answers[i]===index} onPress={()=>setAnswers(current=>({...current,[i]:index}))}/>)}</View>)}
+          {result.questions.map((q,i)=><View key={i} style={{gap:7,marginVertical:12}}><Text style={s.label}>{i+1}. {q.prompt}</Text>{q.choices.map((text,index)=><Button key={index} scaleTo={0.98} title={`${String.fromCharCode(65+index)}. ${text}`} disabled={busy} active={answers[i]===index} onPress={()=>{if(answers[i]!==index)haptic.select();setAnswers(current=>({...current,[i]:index}));}}/>)}</View>)}
           <Button title="Submit answers" active disabled={busy||result.questions.some((_,i)=>answers[i]===undefined)} onPress={submit}/>
         </>}
         {quizReview && <Button title="Back to review" disabled={busy} onPress={() => choose(quizReview)} />}
@@ -217,12 +218,15 @@ export default function StudyWorkspace({course,mode,onChooseCourse}){
         </Pressable>)}
         {videoData&&!videoData.items?.length&&<><Text style={s.muted}>No sufficiently relevant videos could be verified. Try again later.</Text><Button title="Retry video search" disabled={videoBusy} onPress={findVideos}/></>}
       </View>
-    </View>}
-    {!!shown.length&&<View style={s.card}><Text style={s.title}>Saved learning content</Text>{shown.map(item=><Button key={item.id} title={`${labels[item.content_type]} · ${item.title}`} disabled={busy} onPress={()=>choose(item)}/>)}</View>}
-  </View>;
+    </Animated.View>}
+    {!!shown.length&&<Animated.View entering={enter.fade} style={s.card}><Text style={s.title}>Saved learning content</Text>{shown.map(item=><Button key={item.id} scaleTo={0.98} title={`${labels[item.content_type]} · ${item.title}`} disabled={busy} active={result?.id===item.id} onPress={()=>{choose(item);haptic.select();}}/>)}</Animated.View>}
+  </ScreenTransition>;
 }
 
 const s=StyleSheet.create({
+  progress: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  textTransition: { transitionProperty: 'color', transitionDuration: 180, transitionTimingFunction: 'ease-out' },
+  colorTransition: { transitionProperty: 'backgroundColor', transitionDuration: 180, transitionTimingFunction: 'ease-out' },
   actions: { gap: 8 },
   secondary: { backgroundColor: 'transparent', borderWidth: 1, borderColor: '#C7D4C5' },
   scorePanel: { backgroundColor: '#E9EFDF', padding: 14, borderRadius: 9 },

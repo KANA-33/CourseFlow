@@ -3,6 +3,10 @@ import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import Feather from '@expo/vector-icons/Feather';
 import { gradeView, submissionLabel } from './grades.mjs';
 import { api } from './api';
+import { Animated, Chevron, PressableScale, ScreenTransition, enter, haptic, leave } from './motion';
+import { LinearTransition } from 'react-native-reanimated';
+
+const cardLayout = LinearTransition.duration(220);
 
 
 const green = '#315F48', ink = '#253C31', muted = '#7C8677', line = '#E5E9DF';
@@ -11,7 +15,7 @@ const date = d => new Date(d + 'T12:00:00').toLocaleDateString('en-US', { month:
 const Icon = ({ name, size = 17, color = green }) => <Feather name={name} size={size} color={color} />;
 const done = e => ['graded', 'submitted'].includes(e.status);
 
-export default function CourseDetail({ data: D, course, onMaterial, section, onSection, focusWeeks, onFocusWeek }) {
+export default function CourseDetail({ data: D, course, onMaterial, section, onSection, focusWeeks, onFocusWeek, transition = 'fade' }) {
   const view = section;
   const focusLayout = useRef({});
   function locateWeek(key, y) {
@@ -76,7 +80,7 @@ export default function CourseDetail({ data: D, course, onMaterial, section, onS
     .sort((a,b)=>(a.dueAt?Date.parse(a.dueAt):Infinity)-(b.dueAt?Date.parse(b.dueAt):Infinity));
   const statusText = submissionLabel;
 
-  return <>
+  return <ScreenTransition screenKey={view} kind={transition} skipInitial>
     {view === 'overview' && <>
     <View style={s.gradeCard}>
       <View style={s.gradeHeader}><View><Text style={s.label}>Current total</Text><Text style={s.hint}>{gradeLoading?'Loading Canvas grades…':gradeError?'Grades unavailable':gradeData?.hidden?'Total hidden in Canvas':grades.total===null?'No current total posted':'Current score from Canvas'}{gradeData?.current_grade?` · ${gradeData.current_grade}`:''}</Text></View><Text style={s.total}>{fmt(grades.total)}</Text></View>
@@ -121,28 +125,28 @@ export default function CourseDetail({ data: D, course, onMaterial, section, onS
 
     {view === 'materials' && <View style={s.weeks}>{D.modules.filter(m=>m.course===course.id).map(module => {
       const open = expandedWeeks.includes(module.id);
-      return <View style={s.card} key={module.id}>
+      return <Animated.View layout={cardLayout} style={s.card} key={module.id}>
         <Pressable accessibilityRole="button" accessibilityLabel={module.name} accessibilityState={{ expanded: open }}
           onPress={() => toggleModule(module)}
           style={({ pressed }) => [s.weekHeader, pressed && s.pressed]}>
           <View style={{ flex: 1 }}><Text style={s.weekTitle}>{module.name}</Text><Text style={s.weekDates}>Canvas module</Text></View>
-          <Icon name={open ? 'chevron-up' : 'chevron-down'} color={muted} />
+          <Chevron open={open} color={muted} />
         </Pressable>
-        {open && (moduleItems[module.id]?.error?<Text accessibilityRole="alert" style={s.empty}>{moduleItems[module.id].error}</Text>:
+        {open && <Animated.View entering={enter.reveal} exiting={leave.fade}>{(moduleItems[module.id]?.error?<Text accessibilityRole="alert" style={s.empty}>{moduleItems[module.id].error}</Text>:
           !moduleItems[module.id]?.items?<Text style={s.empty}>Loading module items…</Text>:
           moduleItems[module.id].items.length?moduleItems[module.id].items.map(item=>item.kind==='SubHeader'?<Text key={item.id} style={[s.weekTitle,{padding:16}]}>{item.title}</Text>:
-          <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={`Open ${item.title}`} disabled={item.locked || opening!==null} style={s.materialRow} onPress={()=>openContent(module,item)}>
+          <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={`Open ${item.title}`} disabled={item.locked || opening!==null} style={({pressed})=>[s.materialRow,pressed&&s.pressed,opening===`${module.id}:${item.id}`&&{opacity:.5}]} onPress={()=>openContent(module,item)}>
             <Icon name={item.locked?'lock':item.kind==='File'?'file-text':item.kind==='Page'?'book-open':'external-link'}/>
             <View style={{flex:1}}><Text style={s.materialTitle}>{item.title}</Text><Text style={s.hint}>{item.locked?'Locked in Canvas':item.kind}</Text></View><Icon name="chevron-right" size={15}/>
-          </Pressable>):<Text style={s.empty}>No published items in this module.</Text>)}
-      </View>;
+          </Pressable>):<Text style={s.empty}>No published items in this module.</Text>)}</Animated.View>}
+      </Animated.View>;
     })}
       {!!contentError&&<Text accessibilityRole="alert" style={s.empty}>{contentError}</Text>}
-      {opening!==null&&<Text style={s.empty}>Opening course content…</Text>}
+      {opening!==null&&<Animated.Text entering={enter.fade} style={s.empty}>Opening course content…</Animated.Text>}
       {fileError?<Text accessibilityRole="alert" style={s.empty}>{fileError}</Text>:!fileList?<Text style={s.empty}>Loading course files…</Text>:
-        fileList.available?fileList.files.map(file=><Pressable key={`file-${file.id}`} accessibilityRole="button" accessibilityLabel={`Open ${file.title}`} disabled={opening!==null} style={[s.card,s.materialRow]} onPress={()=>openContent(null,file)}>
+        fileList.available?fileList.files.map(file=><PressableScale scaleTo={0.98} key={`file-${file.id}`} accessibilityRole="button" accessibilityLabel={`Open ${file.title}`} disabled={opening!==null} style={({pressed})=>[s.card,s.materialRow,pressed&&s.pressed,opening===`file:${file.id}`&&{opacity:.5}]} onPress={()=>openContent(null,file)}>
           <Icon name="file-text"/><Text style={[s.materialTitle,{flex:1}]}>{file.title}</Text><Icon name="chevron-right" size={15}/>
-        </Pressable>):<Text style={s.empty}>Canvas restricts the file list. Accessible module items remain available above.</Text>}
+        </PressableScale>):<Text style={s.empty}>Canvas restricts the file list. Accessible module items remain available above.</Text>}
       {fileList?.available&&!fileList.files.length&&!D.modules.some(m=>m.course===course.id)&&<Text style={s.empty}>No published materials available.</Text>}
     </View>}
 
@@ -150,9 +154,9 @@ export default function CourseDetail({ data: D, course, onMaterial, section, onS
       {gradeLoading&&<Text style={s.empty}>Loading Canvas scores…</Text>}
       {!!gradeError&&<Text accessibilityRole="alert" style={s.empty}>{gradeError}</Text>}
       <View style={s.filterRow}>{[['upcoming', 'Upcoming'], ['done', 'Past'], ['all', 'All']].map(([id, title]) =>
-        <Pressable accessibilityRole="button" accessibilityLabel={`Schedule ${title}`} accessibilityState={{ selected: scheduleFilter === id }} key={id}
-          style={[s.filter, scheduleFilter === id && s.filterActive]} onPress={() => setScheduleFilter(id)}><Text style={s.filterText}>{title}</Text></Pressable>)}</View>
-      <View style={s.card}>{course.assignments_available===false?<Text style={s.empty}>Assignment access unavailable in Canvas.</Text>:schedule.length ? schedule.map(event => <View key={event.id} style={s.scheduleRow}>
+        <PressableScale accessibilityRole="button" accessibilityLabel={`Schedule ${title}`} accessibilityState={{ selected: scheduleFilter === id }} key={id}
+          style={[s.filter, s.colorTransition, scheduleFilter === id && s.filterActive]} onPress={() => { if (scheduleFilter !== id) haptic.select(); setScheduleFilter(id); }}><Text style={[s.filterText, scheduleFilter === id && { fontWeight: '600' }]}>{title}</Text></PressableScale>)}</View>
+      <Animated.View key={scheduleFilter} entering={enter.fade} style={s.card}>{course.assignments_available===false?<Text style={s.empty}>Assignment access unavailable in Canvas.</Text>:schedule.length ? schedule.map(event => <View key={event.id} style={s.scheduleRow}>
         <Icon name={done(event) ? 'check-circle' : event.status === 'missing' ? 'alert-circle' : 'circle'} color={event.status === 'missing' ? '#B88265' : done(event) ? green : '#A5AE9A'} size={18} />
         <View style={{ flex: 1 }}><Text style={s.materialTitle}>{event.title}</Text><View style={s.eventMeta}>
           <Text style={s.eventType}>Assignment</Text><Text style={s.hint}>{event.due?`${date(event.due)} ${event.dueTime || ''}`:'No due date'}</Text>
@@ -160,10 +164,10 @@ export default function CourseDetail({ data: D, course, onMaterial, section, onS
         <View style={{ alignItems: 'flex-end' }}><Text style={s.score}>{event.score === null ? '—' : `${event.score}/${event.possible}`}</Text>
           {event.score === null && <Text style={s.hint}>{event.possible==null?'Points not provided':`${event.possible} pts`}</Text>}
         </View>
-      </View>) : <Text style={s.empty}>No items here.</Text>}</View>
+      </View>) : <Text style={s.empty}>No items here.</Text>}</Animated.View>
     </>}
 
-  </>;
+  </ScreenTransition>;
 }
 
 const s = StyleSheet.create({
@@ -180,6 +184,7 @@ const s = StyleSheet.create({
   card: { backgroundColor: 'white', borderWidth: 1, borderColor: line, borderRadius: 12, overflow: 'hidden' }, weeks: { gap: 10 }, weekHeader: { padding: 16, flexDirection: 'row', gap: 10, alignItems: 'center' }, weekTitle: { fontSize: 15, color: ink, fontWeight: '500' }, weekDates: { fontSize: 11, color: muted, marginTop: 4 },
   materialRow: { padding: 15, flexDirection: 'row', gap: 11, alignItems: 'center', borderTopWidth: 1, borderTopColor: '#EEF1E7', backgroundColor: '#FBFCF8' }, materialTitle: { fontSize: 12, lineHeight: 20, color: ink }, pressed: { backgroundColor: '#ECEEE9' },
   empty: { padding: 22, fontSize: 12, color: muted, textAlign: 'center' },
+  colorTransition: { transitionProperty: 'backgroundColor', transitionDuration: 180, transitionTimingFunction: 'ease-out' },
   filterRow: { flexDirection: 'row', gap: 8, marginBottom: 13 }, filter: { paddingHorizontal: 13, minHeight: 38, justifyContent: 'center', borderRadius: 8, backgroundColor: '#EEF0E8' }, filterActive: { backgroundColor: '#E4ECD8' }, filterText: { fontSize: 11, color: green },
   scheduleRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 12, padding: 17, borderBottomWidth: 1, borderBottomColor: '#EEF1E7' }, eventMeta: { flexDirection: 'row', alignItems: 'center', gap: 7, flexWrap: 'wrap', marginTop: 3 }, eventType: { fontSize: 9, color: '#7B8E68', backgroundColor: '#EEF2E6', paddingHorizontal: 5, paddingVertical: 3, borderRadius: 4 }, score: { fontSize: 12, color: green, fontWeight: '500', lineHeight: 20 },
   pdfCard: { borderWidth: 1, borderColor: line, borderRadius: 12, backgroundColor: 'white', overflow: 'hidden' }, pdfHeader: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingLeft: 14, paddingRight: 5, borderBottomWidth: 1, borderBottomColor: line }, filename: { fontSize: 11, color: ink }, iconButton: { width: 42, height: 44, justifyContent: 'center', alignItems: 'center' }, pageLabel: { textAlign: 'center', fontSize: 10, color: muted, padding: 12 },

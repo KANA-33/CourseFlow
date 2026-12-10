@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, BackHandler, Image, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { AppState, BackHandler, Image, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import Feather from '@expo/vector-icons/Feather';
@@ -12,6 +12,7 @@ import { accountAuthEnabled, api } from './src/api';
 import { buildLiveData, calendarTasks, currentTermCourses, CURRENT_TERM, friendlyDateTime } from './src/liveData.mjs';
 import { nextClassPreviews, classTimeLabel } from './src/nextClass.mjs';
 import { createAutoSync } from './src/autoSync.mjs';
+import { Animated, BottomSheet, Chevron, PressableScale, ScreenTransition, SegmentIndicator, SpinIcon, enter, haptic, leave, usePressScale, useRowWidth } from './src/motion';
 
 const C = { bg: '#F6F7F2', ink: '#253C31', green: '#315F48', muted: '#7C8677', line: '#E5E9DF', soft: '#E9EFDF' };
 const colors = { purple: ['#EFEAF8', '#8271A4'], blue: ['#E8EFF8', '#6284A9'], orange: ['#FAEDDC', '#A47E51'] };
@@ -23,20 +24,34 @@ const shiftDate = (date, days) => {
 };
 const weekStart = date => shiftDate(date, -((new Date(date + 'T12:00:00').getDay()+6)%7));
 const taskColor = type => ({ Preview: '#527E60', Review: '#8B73AC', 'Exam prep': '#8B73AC', Assignment: '#5C83AC', Exam: '#C28A47', Presentation: '#C28A47' })[type] || C.green;
+const TABS = [['courses', 'book-open', 'Courses'], ['todo', 'check-square', 'To-do'], ['study', 'feather', 'Study'], ['profile', 'user', 'Profile']];
 const Icon = ({ name, color = C.green, size = 18 }) => <Feather name={name} size={size} color={color} />;
 
-function Button({ title, onPress, primary, icon, disabled, style }) {
-  return <Pressable accessibilityRole="button" accessibilityLabel={title} disabled={disabled} onPress={onPress}
-    style={({ pressed }) => [s.button, primary && s.primary, style, (pressed || disabled) && { opacity: .55 }]}>
+function Button({ title, onPress, primary, icon, disabled, style, spinning }) {
+  return <PressableScale accessibilityRole="button" accessibilityLabel={title} disabled={disabled} onPress={onPress}
+    style={({ pressed }) => [s.button, primary && s.primary, style, disabled ? { opacity: .55 } : pressed && { opacity: .85 }]}>
     <Text style={[s.buttonText, primary && { color: 'white' }]}>{title}</Text>
-    {icon && <Icon name={icon} size={16} color={primary ? 'white' : C.green} />}
-  </Pressable>;
+    {icon && (spinning !== undefined
+      ? <SpinIcon name={icon} spinning={spinning} size={16} color={primary ? 'white' : C.green} />
+      : <Icon name={icon} size={16} color={primary ? 'white' : C.green} />)}
+  </PressableScale>;
 }
 function Chip({ title, active, onPress }) {
-  return <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityState={{ selected: active }}
-    onPress={onPress} style={[s.chip, active && s.chipActive]}>
+  return <PressableScale accessibilityRole="button" accessibilityLabel={title} accessibilityState={{ selected: active }}
+    onPress={() => { if (!active) haptic.select(); onPress?.(); }} style={[s.chip, active && s.chipActive, s.colorTransition]}>
     <Text style={[s.chipText, active && { color: C.green, fontWeight: '600' }]}>{title}</Text>
-  </Pressable>;
+  </PressableScale>;
+}
+// Task card that shrinks slightly while its text area is pressed.
+function TaskCard({ color, children }) {
+  const press = usePressScale(0.98);
+  return <Animated.View style={[s.dayTask, { borderLeftColor: color }, press.style]}>{children(press)}</Animated.View>;
+}
+// Check box whose mark pops in when a task is completed.
+function CheckMark({ checked }) {
+  return <View style={[s.checkbox, checked && s.checked]}>
+    {checked && <Animated.View entering={enter.pop_in}><Icon name="check" size={12} color="white" /></Animated.View>}
+  </View>;
 }
 function Tag({ course }) {
   return <View style={[s.tag, { backgroundColor: colors[course.color][0] }]}>
@@ -60,7 +75,7 @@ function Workspace({ canvasConnection,canvasPending,onCheckCanvas,onSignOut,onSe
   const [pendingTask,setPendingTask] = useState(null);
   const [syncState,setSyncState]=useState(null),[syncing,setSyncing]=useState(false);
   const [requestingSync, setRequestingSync] = useState(false);
-  const syncTimer=useRef(null),syncFinished=useRef(null);
+  const syncTimer=useRef(null),syncFinished=useRef(null),manualSync=useRef(false);
   const autoSync=useRef(null),syncRuntime=useRef(null);
   const [calendarItems,setCalendarItems]=useState([]),[calendarError,setCalendarError]=useState(''),[calendarLoading,setCalendarLoading]=useState(false);
   const calendarGeneration=useRef(0);
@@ -98,6 +113,22 @@ function Workspace({ canvasConnection,canvasPending,onCheckCanvas,onSignOut,onSe
   const assessment = D.reviewAssessments.find(a => a.id === reviewId && a.course === courseId) || D.reviewAssessments.find(a => a.course === courseId);
   const qs = getLesson(assessment?.quizLesson)?.quiz || [];
   const notify = text => { setNotice(text); clearTimeout(timer.current); timer.current = setTimeout(() => setNotice(''), 2400); };
+  const [weekDirection, setWeekDirection] = useState(0);
+  const [tabRowWidth, onTabRowLayout] = useRowWidth();
+  const [studyRowWidth, onStudyRowLayout] = useRowWidth();
+  const [dayRowWidth, onDayRowLayout] = useRowWidth();
+  // Depth of the current screen: tab root (0), course overview (1), course section (2).
+  // Going deeper slides in like a push, going back like a pop, and peers crossfade.
+  const depth = courseOpen ? (courseSection === 'overview' ? 1 : 2) : 0;
+  const screen = useRef({ tab, depth, kind: 'fade' }), tabBarNavigation = useRef(false);
+  if (screen.current.tab !== tab || screen.current.depth !== depth) {
+    const kind = tabBarNavigation.current ? 'fade' : depth > screen.current.depth ? 'push' : depth < screen.current.depth ? 'pop' : 'fade';
+    screen.current = { tab, depth, kind };
+    tabBarNavigation.current = false;
+  }
+  // Only tab and course changes remount the page; course sections and study
+  // modes animate inside their own components so their loaded state survives.
+  const screenKey = `${tab}:${courseOpen ? courseId : 'root'}`;
   const top = () => scroll.current?.scrollTo({ y: 0, animated: false });
   syncRuntime.current={loaded,refreshing,syncing,canvasReady};
 
@@ -191,6 +222,8 @@ function Workspace({ canvasConnection,canvasPending,onCheckCanvas,onSignOut,onSe
         if (state.run_id === syncFinished.current) return;
         syncFinished.current = state.run_id;
         if (state.status === 'failed') {
+          if (manualSync.current) haptic.error();
+          manualSync.current = false;
           notify('Sync failed. See Profile for details.');
           return;
         }
@@ -201,6 +234,8 @@ function Workspace({ canvasConnection,canvasPending,onCheckCanvas,onSignOut,onSe
         setCoursePickerOpen(false);
         const refreshed = await reload();
         if (refreshed) {
+          if (manualSync.current) haptic.success();
+          manualSync.current = false;
           notify(state.status === 'succeeded_with_warnings' ? 'Synced with access warnings. See Profile.' : 'Canvas data synced.');
         }
       }catch(error){if(active){autoSync.current?.failed(error);setSyncing(false);setConnectionError(error.message);}}
@@ -211,6 +246,7 @@ function Workspace({ canvasConnection,canvasPending,onCheckCanvas,onSignOut,onSe
     if (!canvasReady || syncing || requestingSync) return;
     setConnectionError('');
     setRequestingSync(true);
+    manualSync.current = true;
     try {
       await autoSync.current?.check({force:true});
     } finally {
@@ -249,7 +285,7 @@ function Workspace({ canvasConnection,canvasPending,onCheckCanvas,onSignOut,onSe
   }, [sheet, courseOpen, courseSection, mode, tab, quizOpen, studyMaterialOrigin]);
 
   function resetQuiz() { setAnswers({}); setQuestion(0); setSubmitted(false); setExpanded(null); }
-  function navigate(next) { setQuizOpen(false); setStudyMaterialOrigin(false); setMaterialWeeks(null); setCoursePickerOpen(false); setTab(next); setCourseOpen(false); setCourseSection('overview'); top(); }
+  function navigate(next) { tabBarNavigation.current = true; setQuizOpen(false); setStudyMaterialOrigin(false); setMaterialWeeks(null); setCoursePickerOpen(false); setTab(next); setCourseOpen(false); setCourseSection('overview'); top(); }
   function courseBack() {
     if (studyMaterialOrigin) { setCourseOpen(false); setStudyMaterialOrigin(false); setTab('study'); top(); return; }
     if (courseSection !== 'overview') setCourseSection('overview');
@@ -277,6 +313,7 @@ function Workspace({ canvasConnection,canvasPending,onCheckCanvas,onSignOut,onSe
       const updated=await api.updateTask(task.backendId || saved.id,prefs.done.includes(id)?'todo':'done');
       setData(current=>({...current,tasks:current.tasks.map(t=>t.id===id?{...t,backendId:updated.id,status:updated.status}:t)}));
       setPrefs(p=>({...p,done:updated.status==='done'?[...p.done.filter(x=>x!==id),id]:p.done.filter(x=>x!==id)}));
+      if (updated.status === 'done') haptic.light();
     }catch(error){notify(error.message);}finally{setPendingTask(null);}
   }
   const datedTasks=calendarTasks(calendarItems,D.tasks);
@@ -287,18 +324,26 @@ function Workspace({ canvasConnection,canvasPending,onCheckCanvas,onSignOut,onSe
     return <View style={s.calendar}>
       <View style={s.calendarMonthRow}>
         <Text style={s.calendarMonth}>{new Date(calendarWeek+'T12:00:00').toLocaleDateString('en-US',{month:'long',year:'numeric'})}</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel="Today" onPress={() => { setSelectedDate(D.today); setCalendarWeek(weekStart(D.today)); }} style={s.todayButton}><Text style={s.link}>Today</Text></Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel="Refresh Canvas calendar" disabled={calendarLoading} onPress={reloadCalendar} style={s.calendarArrow}><Icon name="refresh-cw" size={16}/></Pressable>
-        {[-1,1].map(direction => <Pressable key={direction} accessibilityRole="button" accessibilityLabel={direction < 0 ? 'Previous week' : 'Next week'} style={s.calendarArrow} onPress={() => { const next=shiftDate(calendarWeek,direction*7); setCalendarWeek(next); setSelectedDate(shiftDate(selectedDate,direction*7)); }}><Icon name={direction < 0 ? 'chevron-left' : 'chevron-right'} size={19} /></Pressable>)}
+        <PressableScale accessibilityRole="button" accessibilityLabel="Today" onPress={() => {
+          const today = weekStart(D.today);
+          if (today !== calendarWeek) setWeekDirection(today > calendarWeek ? 1 : -1);
+          if (D.today !== selectedDate) haptic.select();
+          setSelectedDate(D.today); setCalendarWeek(today);
+        }} style={s.todayButton}><Text style={s.link}>Today</Text></PressableScale>
+        <PressableScale accessibilityRole="button" accessibilityLabel="Refresh Canvas calendar" disabled={calendarLoading} onPress={reloadCalendar} style={s.calendarArrow}><SpinIcon spinning={calendarLoading} size={16} color={C.green}/></PressableScale>
+        {[-1,1].map(direction => <PressableScale key={direction} scaleTo={0.9} accessibilityRole="button" accessibilityLabel={direction < 0 ? 'Previous week' : 'Next week'} style={s.calendarArrow} onPress={() => { const next=shiftDate(calendarWeek,direction*7); setWeekDirection(direction); setCalendarWeek(next); setSelectedDate(shiftDate(selectedDate,direction*7)); }}><Icon name={direction < 0 ? 'chevron-left' : 'chevron-right'} size={19} /></PressableScale>)}
       </View>
-      <View style={s.calendarDays}>{calendarDays.map(date => {
-        const active=date===selectedDate;
-        return <Pressable accessibilityRole="button" accessibilityLabel={new Date(date+'T12:00:00').toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric'})} accessibilityState={{selected:active}} key={date} style={[s.calendarDay,active&&s.calendarDayActive]} onPress={() => setSelectedDate(date)}>
-          <Text style={[s.calendarWeekday,active&&s.calendarSelectedText]}>{new Date(date+'T12:00:00').toLocaleDateString('en-US',{weekday:'short'})}</Text>
-          <Text style={[s.calendarNumber,active&&s.calendarSelectedText]}>{Number(date.slice(-2))}</Text>
-          <View style={[s.calendarDot,{backgroundColor:datedTasks.some(t => t.plannedDate===date&&!prefs.done.includes(t.id)&&(filter==='all'||t.course===filter)) ? active?'white':C.green : 'transparent'}]} />
-        </Pressable>;
-      })}</View>
+      <View onLayout={onDayRowLayout}>
+        <SegmentIndicator index={calendarDays.indexOf(selectedDate)} count={7} rowWidth={dayRowWidth} gap={4} style={s.calendarSelection} />
+        <Animated.View key={calendarWeek} entering={weekDirection > 0 ? enter.next : weekDirection < 0 ? enter.previous : undefined} style={s.calendarDays}>{calendarDays.map(date => {
+          const active=date===selectedDate;
+          return <PressableScale scaleTo={0.94} accessibilityRole="button" accessibilityLabel={new Date(date+'T12:00:00').toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric'})} accessibilityState={{selected:active}} key={date} style={s.calendarDay} onPress={() => { if (!active) haptic.select(); setSelectedDate(date); }}>
+            <Animated.Text style={[s.calendarWeekday,s.textTransition,active&&s.calendarSelectedText]}>{new Date(date+'T12:00:00').toLocaleDateString('en-US',{weekday:'short'})}</Animated.Text>
+            <Animated.Text style={[s.calendarNumber,s.textTransition,active&&s.calendarSelectedText]}>{Number(date.slice(-2))}</Animated.Text>
+            <Animated.View style={[s.calendarDot,s.colorTransition,{backgroundColor:datedTasks.some(t => t.plannedDate===date&&!prefs.done.includes(t.id)&&(filter==='all'||t.course===filter)) ? active?'white':C.green : 'transparent'}]} />
+          </PressableScale>;
+        })}</Animated.View>
+      </View>
     </View>;
   }
   function todo() {
@@ -337,32 +382,32 @@ function Workspace({ canvasConnection,canvasPending,onCheckCanvas,onSignOut,onSe
       {calendar()}
       <View style={[s.rowBetween,{marginBottom:18}]}>
         <View><Text accessibilityRole="header" style={s.title}>{selectedDate===D.today?'Today':dateLabel(selectedDate)}</Text><Text style={s.caption}>{new Date(selectedDate+'T12:00:00').toLocaleDateString('en-US',{weekday:'long'})}</Text></View>
-        <Pressable accessibilityRole="button" accessibilityLabel="Filter to-do courses" style={s.courseFilter} onPress={() => setSheet({type:'todo-courses'})}><Icon name="sliders" size={15} /><Text style={s.buttonText}>{filter==='all'?'All courses':getCourse(filter).code}</Text></Pressable>
+        <PressableScale accessibilityRole="button" accessibilityLabel="Filter to-do courses" style={s.courseFilter} onPress={() => setSheet({type:'todo-courses'})}><Icon name="sliders" size={15} /><Text style={s.buttonText}>{filter==='all'?'All courses':getCourse(filter).code}</Text></PressableScale>
       </View>
       {calendarLoading&&<Text style={s.empty}>Loading Canvas calendar…</Text>}
       {!!calendarError&&<View accessibilityRole="alert"><Text style={s.caption}>{calendarError}</Text><Button title="Retry calendar" onPress={reloadCalendar}/></View>}
-      {!calendarLoading&&!calendarError&&<View style={{gap:12}}>{tasks.length ? tasks.map(t => <View key={t.id} style={[s.dayTask,{borderLeftColor:taskColor(t.type)}]}>
+      {!calendarLoading&&!calendarError&&<Animated.View key={`${selectedDate}:${filter}`} entering={enter.fade} style={{gap:12}}>{tasks.length ? tasks.map(t => <TaskCard key={t.id} color={taskColor(t.type)}>{press => <>
         {t.readOnly?<View style={s.checkTouch}><Icon name="calendar" size={18}/></View>:
-        <Pressable accessibilityRole="checkbox" accessibilityLabel={`Complete ${t.title}`} accessibilityState={{checked:prefs.done.includes(t.id),disabled:!loaded || pendingTask!==null}} disabled={!loaded || pendingTask!==null} onPress={() => toggle(t.id)} style={s.checkTouch}>
-          <View style={[s.checkbox,prefs.done.includes(t.id)&&s.checked]}>{prefs.done.includes(t.id)&&<Icon name="check" size={12} color="white" />}</View>
-        </Pressable>}
-        <Pressable accessibilityRole="button" accessibilityLabel={t.title} onPress={() => setSheet({type:'task',task:t})} style={s.taskText}>
+        <PressableScale scaleTo={0.85} accessibilityRole="checkbox" accessibilityLabel={`Complete ${t.title}`} accessibilityState={{checked:prefs.done.includes(t.id),disabled:!loaded || pendingTask!==null}} disabled={!loaded || pendingTask!==null} onPress={() => toggle(t.id)} style={[s.checkTouch, pendingTask===t.id && {opacity:.5}]}>
+          <CheckMark checked={prefs.done.includes(t.id)} />
+        </PressableScale>}
+        <Pressable accessibilityRole="button" accessibilityLabel={t.title} onPressIn={press.onPressIn} onPressOut={press.onPressOut} onPress={() => setSheet({type:'task',task:t})} style={s.taskText}>
           <View style={[s.rowBetween,{marginBottom:5}]}><Text style={[s.dayTaskType,{color:taskColor(t.type)}]}>{t.type==='Exam prep'?'Review':t.type}</Text><Tag course={getCourse(t.course)} /></View>
           <Text style={[s.dayTaskTitle,prefs.done.includes(t.id)&&s.strike]}>{t.title}</Text>
           <View style={s.meta}><Icon name="clock" size={12} color={C.muted} /><Text style={s.dayDue}>{t.type==='Assignment'?'Due ':''}{dateLabel(t.due)}{t.dueTime?` · ${t.dueTime}`:''}</Text></View>
         </Pressable>
-      </View>) : <Text style={s.empty}>No Canvas calendar items for this day.</Text>}</View>}
+      </>}</TaskCard>) : <Text style={s.empty}>No Canvas calendar items for this day.</Text>}</Animated.View>}
     </>;
   }
   function courses() {
     if(!D.courses.length)return <><Title text="Courses"/><View style={[s.card,s.padding]}><Text style={s.sectionTitle}>No courses yet</Text><Text style={s.caption}>You can set up your Canvas connection in Profile whenever you are ready.</Text></View></>;
     if (!courseOpen) return <><Title text="Courses" caption={`${D.semester} · ${D.courses.length} courses`} /><View style={s.courseList}>{D.courses.map(c =>
-      <Pressable accessibilityRole="button" accessibilityLabel={`Open ${c.short}`} onPress={() => openCourse(c.id)} key={c.id} style={({ pressed }) => [s.card, s.courseRow, pressed && s.coursePressed]}>
+      <PressableScale scaleTo={0.98} accessibilityRole="button" accessibilityLabel={`Open ${c.short}`} onPress={() => openCourse(c.id)} key={c.id} style={({ pressed }) => [s.card, s.courseRow, pressed && s.coursePressed]}>
         <View style={[s.courseIcon, { backgroundColor: colors[c.color][0] }]}><Icon name="book-open" size={27} color={colors[c.color][1]} /></View>
         <View style={{ flex: 1 }}><Text style={s.courseCode}>{c.code}</Text><Text style={s.courseName}>{c.short}</Text></View>
         <Icon name="chevron-right" size={17} color={C.muted} />
-      </Pressable>)}</View></>;
-    return <CourseDetail key={course.id} data={D} course={course} section={courseSection}
+      </PressableScale>)}</View></>;
+    return <CourseDetail key={course.id} data={D} course={course} section={courseSection} transition={screen.current.kind}
       focusWeeks={materialWeeks} onFocusWeek={y => scroll.current?.scrollTo({ y, animated: false })}
       onSection={section => { setCourseSection(section); top(); }}
       onMaterial={material => setSheet({ type: 'material', material })} />;
@@ -451,7 +496,7 @@ function Workspace({ canvasConnection,canvasPending,onCheckCanvas,onSignOut,onSe
         {syncing && !!syncState?.message && <Text style={s.profileDetail}>{syncState.message}</Text>}
         {!!syncError && <Text accessibilityRole="alert" style={s.welcomeError}>{syncError}</Text>}
         {syncState?.warnings?.map((warning,index)=><Text key={index} style={s.profileDetail}>{warning}</Text>)}
-        {linked&&<Button title={sync.action} icon="refresh-cw" primary disabled={syncing || requestingSync || refreshing || signingOut} onPress={syncCanvas} />}
+        {linked&&<Button title={sync.action} icon="refresh-cw" spinning={syncing || requestingSync} primary disabled={syncing || requestingSync || refreshing || signingOut} onPress={syncCanvas} />}
         {!!canvasStatusError && <Text accessibilityRole="alert" style={s.welcomeError}>{canvasStatusError}</Text>}
         {onCheckCanvas&&<Button title={canvasPending?'Checking…':'Connect Canvas'} icon="link" disabled={!!canvasPending||signingOut} onPress={async()=>{const status=await onCheckCanvas();if(status)notify(status.status==='connected'?'Canvas connected.':'Canvas is not connected.');}}/>}
       </View>
@@ -486,7 +531,7 @@ function Workspace({ canvasConnection,canvasPending,onCheckCanvas,onSignOut,onSe
         {m.lesson && <Button primary title="Study this lesson" icon="arrow-right" style={{ marginTop: 20 }} onPress={() => openStudy(m.lesson)} />}
       </>;
     }
-    if (sheet.type === 'todo-courses') return <><Text style={s.sheetTitle}>Choose course</Text>{[{id:'all',code:'All courses'},...D.courses].map(c => <Pressable key={c.id} accessibilityRole="button" accessibilityLabel={`Filter ${c.code}`} style={s.lessonChoice} onPress={() => { setFilter(c.id); setSheet(null); }}><View style={{flex:1}}><Text style={s.rowTitle}>{c.code}</Text>{c.name&&<Text style={s.caption}>{c.name}</Text>}</View>{filter===c.id&&<Icon name="check" />}</Pressable>)}</>;
+    if (sheet.type === 'todo-courses') return <><Text style={s.sheetTitle}>Choose course</Text>{[{id:'all',code:'All courses'},...D.courses].map(c => <Pressable key={c.id} accessibilityRole="button" accessibilityLabel={`Filter ${c.code}`} style={({ pressed }) => [s.lessonChoice, pressed && { opacity: .55 }]} onPress={() => { if (filter !== c.id) haptic.select(); setFilter(c.id); setSheet(null); }}><View style={{flex:1}}><Text style={s.rowTitle}>{c.code}</Text>{c.name&&<Text style={s.caption}>{c.name}</Text>}</View>{filter===c.id&&<Animated.View entering={enter.pop_in}><Icon name="check" /></Animated.View>}</Pressable>)}</>;
     if (sheet.type === 'assessments') return <><Text style={s.sheetTitle}>Choose exam or quiz</Text>{D.reviewAssessments.filter(a => a.course === courseId).map(a => <Pressable key={a.id} accessibilityRole="button" accessibilityLabel={a.title} style={s.lessonChoice} onPress={() => { setReviewId(a.id); resetQuiz(); setSheet(null); }}><View style={{flex:1}}><Text style={s.rowTitle}>{a.title}</Text><Text style={s.caption}>Due {dateLabel(a.due)}</Text></View>{assessment.id === a.id && <Icon name="check" />}</Pressable>)}</>;
     if (sheet.type === 'lessons') return <><Text style={s.sheetTitle}>Choose lesson</Text>{D.lessons.filter(l => l.course === courseId).map(l =>
       <Pressable accessibilityRole="button" accessibilityLabel={l.title} onPress={() => selectLesson(l.id)} key={l.id} style={s.lessonChoice}>
@@ -499,48 +544,57 @@ function Workspace({ canvasConnection,canvasPending,onCheckCanvas,onSignOut,onSe
 
   return <SafeAreaView style={s.safe} edges={['top', 'left', 'right']}><StatusBar style="dark" />
     {courseOpen ? <View style={[s.topbar, s.courseHeader]}>
-      <Pressable accessibilityRole="button" accessibilityLabel={studyMaterialOrigin ? 'Back to study' : courseSection === 'overview' ? 'Back to courses' : 'Back to course overview'}
-        onPress={courseBack} style={s.headerBack}><Icon name="arrow-left" size={23} /></Pressable>
-      <View style={s.courseHeaderTitle}><Text numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.7} accessibilityRole="header" style={s.headerCourseCode}>{course?.code}</Text>
-        <Text numberOfLines={2} style={s.headerCourseName}>{course.name}</Text></View>
+      <PressableScale scaleTo={0.88} accessibilityRole="button" accessibilityLabel={studyMaterialOrigin ? 'Back to study' : courseSection === 'overview' ? 'Back to courses' : 'Back to course overview'}
+        onPress={courseBack} style={s.headerBack}><Icon name="arrow-left" size={23} /></PressableScale>
+      <Animated.View key={course?.id} entering={enter.fade} style={s.courseHeaderTitle}><Text numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.7} accessibilityRole="header" style={s.headerCourseCode}>{course?.code}</Text>
+        <Text numberOfLines={2} style={s.headerCourseName}>{course.name}</Text></Animated.View>
       <View style={s.headerBack} />
-    </View> : tab === 'study' ? <View style={[s.topbar, s.studyHeader]}>
+    </View> : tab === 'study' ? <View style={[s.topbar, s.studyHeader]} onLayout={onStudyRowLayout}>
+      <SegmentIndicator index={mode === 'preview' ? 0 : 1} count={2} rowWidth={studyRowWidth} padding={12} gap={8} style={s.studyTabIndicator} />
       { [['preview', 'Preview'], ['review', 'Review']].map(([value, title]) =>
         <Pressable accessibilityRole="tab" accessibilityLabel={title} accessibilityState={{ selected: mode === value }} key={value}
-          onPress={() => { setMode(value); setQuizOpen(false); top(); }} style={[s.studyTab, mode === value && s.studyTabActive]}>
-          <Text style={[s.studyTabText, mode === value && s.studyTabTextActive]}>{title}</Text>
+          onPress={() => { if (mode !== value) haptic.select(); setMode(value); setQuizOpen(false); top(); }} style={({ pressed }) => [s.studyTab, pressed && { opacity: .6 }]}>
+          <Animated.Text style={[s.studyTabText, s.textTransition, mode === value && s.studyTabTextActive]}>{title}</Animated.Text>
         </Pressable>)}
     </View> : tab === 'todo' || tab === 'profile' ? null : <View style={s.topbar}>
-      <Pressable accessibilityRole="button" accessibilityLabel="Open profile" onPress={() => navigate('profile')} style={s.profileTouch}>
+      <PressableScale scaleTo={0.9} accessibilityRole="button" accessibilityLabel="Open profile" onPress={() => navigate('profile')} style={s.profileTouch}>
         <View style={s.profileAvatar}><Icon name="user" size={19} /></View>
-      </Pressable>
-      {canvasReady&&<Pressable accessibilityRole="button" accessibilityLabel="Sync Canvas now" disabled={refreshing || syncing || requestingSync} onPress={syncCanvas} style={s.demoBadge}><Icon name="refresh-cw" size={14}/><Text style={s.demoText}>{syncing?`${syncState?.progress || 0}%`:refreshing || requestingSync?'Loading':'Sync'}</Text></Pressable>}
+      </PressableScale>
+      {canvasReady&&<PressableScale scaleTo={0.94} accessibilityRole="button" accessibilityLabel="Sync Canvas now" disabled={refreshing || syncing || requestingSync} onPress={syncCanvas} style={s.demoBadge}><SpinIcon spinning={refreshing || syncing || requestingSync} size={14} color={C.green}/><Text style={s.demoText}>{syncing?`${syncState?.progress || 0}%`:refreshing || requestingSync?'Loading':'Sync'}</Text></PressableScale>}
     </View>}
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" contentContainerStyle={[s.content, courseOpen && s.courseContent]} showsVerticalScrollIndicator={false}>
         {tab !== 'profile' && !!connectionError&&<View accessibilityRole="alert" style={{marginBottom:16}}><Text style={s.caption}>{connectionError}</Text>
           <Button title="Reconnect" onPress={reload}/></View>}
-        {tab === 'profile' ? profile() : !loaded ? <Text style={s.empty}>{refreshing?'Loading Canvas data…':'Canvas data unavailable.'}</Text> : tab === 'todo' ? todo() : tab === 'courses' ? courses() : study()}
+        <ScreenTransition screenKey={`${screenKey}:${loaded || tab === 'profile'}`} kind={screen.current.kind}>
+          {tab === 'profile' ? profile() : !loaded ? <Text style={s.empty}>{refreshing?'Loading Canvas data…':'Canvas data unavailable.'}</Text> : tab === 'todo' ? todo() : tab === 'courses' ? courses() : study()}
+        </ScreenTransition>
       </ScrollView>
     </KeyboardAvoidingView>
-    <View style={[s.bottomBar, { paddingBottom: bottomSpacing }]}>{[['courses', 'book-open', 'Courses'], ['todo', 'check-square', 'To-do'], ['study', 'feather', 'Study'], ['profile', 'user', 'Profile']].map(([id, icon, title]) =>
-      <Pressable key={id} accessibilityRole="tab" accessibilityLabel={title} accessibilityState={{ selected: tab === id }} onPress={() => navigate(id)} style={s.navItem}>
-        <View style={[s.navSelection, tab === id && s.navSelected]}>
-          <Icon name={icon} size={23} color={tab === id ? C.green : '#97A08E'} />
-          <Text style={[s.navText, tab === id && { color: C.green, fontWeight: '600' }]}>{title}</Text>
-        </View>
-      </Pressable>)}</View>
-    {notice !== '' && <View accessibilityRole="alert" style={[s.toast, { bottom: 78 + bottomSpacing }]}><Text style={s.toastText}>{notice}</Text></View>}
+    <View style={[s.bottomBar, { paddingBottom: bottomSpacing }]}>
+      <View style={s.navRow} onLayout={onTabRowLayout}>
+        <SegmentIndicator index={TABS.findIndex(([id]) => id === tab)} count={TABS.length} rowWidth={tabRowWidth} style={s.navIndicator} />
+        {TABS.map(([id, icon, title]) =>
+        <PressableScale key={id} scaleTo={0.92} accessibilityRole="tab" accessibilityLabel={title} accessibilityState={{ selected: tab === id }}
+          onPress={() => { if (tab !== id || courseOpen) haptic.select(); navigate(id); }} style={s.navItem}>
+          <View style={s.navSelection}>
+            <Icon name={icon} size={23} color={tab === id ? C.green : '#97A08E'} />
+            <Animated.Text style={[s.navText, s.textTransition, tab === id && { color: C.green, fontWeight: '600' }]}>{title}</Animated.Text>
+          </View>
+        </PressableScale>)}
+      </View>
+    </View>
+    {notice !== '' && <Animated.View key={notice} entering={enter.rise} exiting={leave.fade} accessibilityRole="alert" style={[s.toast, { bottom: 78 + bottomSpacing }]}><Text style={s.toastText}>{notice}</Text></Animated.View>}
     <CoursePicker visible={coursePickerOpen} courses={D.courses} semester={D.semester} selectedId={courseId}
       onClose={() => setCoursePickerOpen(false)} onSelect={id => {
         setCourseId(id);setCoursePickerOpen(false);
       }} />
-    <Modal visible={!!sheet} transparent animationType="slide" onRequestClose={() => setSheet(null)}>
-      <View style={s.overlay}><SafeAreaView edges={['bottom']} style={s.sheet}>
-        <View style={s.handle} /><View style={s.sheetHeader}><View /><Pressable accessibilityRole="button" accessibilityLabel="Close details" onPress={() => setSheet(null)} style={s.close}><Icon name="x" /></Pressable></View>
+    <BottomSheet visible={!!sheet} onClose={() => setSheet(null)} sheetStyle={s.sheet}>
+      <SafeAreaView edges={['bottom']} style={s.sheetInner}>
+        <View style={s.handle} /><View style={s.sheetHeader}><View /><PressableScale scaleTo={0.88} accessibilityRole="button" accessibilityLabel="Close details" onPress={() => setSheet(null)} style={s.close}><Icon name="x" /></PressableScale></View>
         <ScrollView contentContainerStyle={s.sheetBody}>{sheetContent()}</ScrollView>
-      </SafeAreaView></View>
-    </Modal>
+      </SafeAreaView>
+    </BottomSheet>
   </SafeAreaView>;
 }
 function CanvasAccess({ onSignOut, onSessionExpired, signingOut, signOutError }) {
@@ -718,9 +772,9 @@ const s = StyleSheet.create({
   calendarMonth: { flex: 1, fontSize: 19, fontWeight: '600', color: C.ink },
   todayButton: { minHeight: 44, paddingHorizontal: 10, justifyContent: 'center' },
   calendarArrow: { width: 36, height: 44, alignItems: 'center', justifyContent: 'center' },
-  calendarDays: { flexDirection: 'row', gap: 4 },
+  calendarDays: { flexDirection: 'row', gap: 4, zIndex: 1 },
   calendarDay: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 72, borderRadius: 13, gap: 5 },
-  calendarDayActive: { backgroundColor: C.green },
+  calendarSelection: { top: 0, height: 72, borderRadius: 13, backgroundColor: C.green },
   calendarWeekday: { fontSize: 11, color: C.muted }, calendarNumber: { fontSize: 20, fontWeight: '600', color: C.ink },
   calendarSelectedText: { color: 'white' }, calendarDot: { width: 4, height: 4, borderRadius: 2 },
   courseFilter: { flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 44, paddingHorizontal: 10, borderRadius: 10, backgroundColor: C.soft },
@@ -776,8 +830,8 @@ const s = StyleSheet.create({
   inlineLesson: { minHeight: 44, paddingLeft: 6, flexDirection: 'row', gap: 5, alignItems: 'center', flexShrink: 0 },
   inlineLessonText: { fontSize: 12, fontWeight: '500', color: C.green },
   studyHeader: { paddingHorizontal: 12, gap: 8 },
-  studyTab: { flex: 1, height: '100%', justifyContent: 'center', alignItems: 'center', borderBottomWidth: 2, borderBottomColor: 'transparent' },
-  studyTabActive: { borderBottomColor: C.green },
+  studyTab: { flex: 1, height: '100%', justifyContent: 'center', alignItems: 'center', zIndex: 1 },
+  studyTabIndicator: { bottom: -1, height: 2, borderRadius: 1, backgroundColor: C.green },
   studyTabText: { fontSize: 15, color: '#8A9580' },
   studyTabTextActive: { color: C.green, fontWeight: '600' },
 
@@ -792,11 +846,15 @@ const s = StyleSheet.create({
   stepNumber: { width: 26, height: 26, borderRadius: 8, backgroundColor: C.soft, alignItems: 'center', justifyContent: 'center' },
   label: { fontSize: 12, fontWeight: '500', color: C.ink, marginBottom: 12 }, input: { padding: 13, fontSize: 14, borderWidth: 1, borderColor: C.line, borderRadius: 9, marginBottom: 17, color: C.ink, backgroundColor: '#FCFDF9' },
   bottomBar: { flexDirection: 'row', paddingHorizontal: 10, paddingTop: 4, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: '#FCFDF9' },
-  navItem: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 62, paddingHorizontal: 3 },
+  navRow: { flex: 1, flexDirection: 'row' },
+  navItem: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 62, paddingHorizontal: 3, zIndex: 1 },
   navSelection: { width: '100%', minHeight: 60, borderRadius: 13, paddingVertical: 7, alignItems: 'center', justifyContent: 'center', gap: 4 },
-  navSelected: { backgroundColor: C.soft },
+  navIndicator: { top: 1, height: 60, borderRadius: 13, backgroundColor: C.soft },
+  // Reanimated CSS transitions: colors crossfade instead of snapping when selection moves.
+  textTransition: { transitionProperty: 'color', transitionDuration: 220, transitionTimingFunction: 'ease-out' },
+  colorTransition: { transitionProperty: 'backgroundColor', transitionDuration: 180, transitionTimingFunction: 'ease-out' },
   navText: { fontSize: 11, color: '#939E86' },
-  overlay: { flex: 1, backgroundColor: '#18372866', justifyContent: 'flex-end', alignItems: 'center' }, sheet: { width: '100%', maxWidth: 600, maxHeight: '85%', backgroundColor: C.bg, borderTopLeftRadius: 22, borderTopRightRadius: 22, paddingTop: 10 },
+  overlay: { flex: 1, backgroundColor: '#18372866', justifyContent: 'flex-end', alignItems: 'center' }, sheet: { width: '100%', maxWidth: 600, maxHeight: '85%', backgroundColor: C.bg, borderTopLeftRadius: 22, borderTopRightRadius: 22, paddingTop: 10 }, sheetInner: { flexShrink: 1 },
   handle: { width: 33, height: 4, borderRadius: 3, backgroundColor: '#D3DBC7', alignSelf: 'center' }, sheetHeader: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 15 }, close: { width: 44, height: 40, justifyContent: 'center', alignItems: 'center' },
   sheetBody: { padding: 24, paddingTop: 0, paddingBottom: 30 }, sheetTitle: { fontSize: 23, fontWeight: '600', lineHeight: 31, color: C.ink, marginTop: 12, marginBottom: 10 }, sheetText: { fontSize: 13, lineHeight: 23, color: '#748168', marginTop: 15, marginBottom: 23 },
   notePoint: { fontSize: 13, lineHeight: 23, color: '#64765A', marginTop: 14 }, lessonChoice: { flexDirection: 'row', alignItems: 'center', paddingVertical: 17, gap: 12, borderBottomWidth: 1, borderBottomColor: C.line },

@@ -1,5 +1,3 @@
-# CourseFlow
-
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="frontend/assets/brand/courseflow-icon.svg">
   <img src="frontend/assets/brand/courseflow-logo.svg" alt="CourseFlow logo" height="80">
