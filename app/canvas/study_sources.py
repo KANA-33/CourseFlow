@@ -33,3 +33,26 @@ def accessible_files(client,course):
             raise
         if unlocked(file) and supported(file):files.append(file)
     return files
+
+
+def accessible_pages(client,course):
+    """Module membership and lock state gate study pages; never enumerate hidden pages."""
+    from hashlib import sha256
+    from urllib.parse import quote
+    path=client.course_path(course.canvas_course_id,'')
+    result={}
+    try:modules=list(client.pages(path+'modules'))
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code in (403,404):return []
+        raise
+    for module in modules:
+        if module.get('state')=='locked' or module.get('published') is False:continue
+        for item in client.pages(path+f'modules/{int(module["id"])}/items?include[]=content_details'):
+            if item.get('type')!='Page' or not unlocked(item) or (item.get('content_details') or {}).get('locked_for_user'):continue
+            slug=item.get('page_url')
+            if not slug:continue
+            key='page:'+sha256(slug.encode()).hexdigest()[:40]
+            result[key]={'id':key,'filename':item['title']+'.html','display_name':item['title'],
+                'page_url':slug,'kind':'Page','open_url':f'{client.origin}/courses/{course.canvas_course_id}/pages/{quote(slug,safe="")}',
+                'module_title':module.get('name'),'position':item.get('position',0)}
+    return list(result.values())

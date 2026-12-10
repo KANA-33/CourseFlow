@@ -1,4 +1,4 @@
-"""Single-account development API. Production requires real identity providers."""
+"""Enrollment-scoped APIs for account or explicit development sessions."""
 from datetime import datetime
 from secrets import compare_digest
 from typing import Annotated, Literal
@@ -10,17 +10,21 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.db.models import Assignment, Course, Enrollment, Module, StudyTask, User
+from app.db.models import AccountCredential, Assignment, Course, Enrollment, Module, StudyTask, User
 from app.db.session import get_db
 from app.api.local_session import COOKIE, valid_session
 from app.api.mobile_session import valid_mobile_session, lan_client
 from app.canvas.visibility import resource_available, resource_ids, snapshot_for, visible_courses
+from app.core.account_sessions import authenticated_account
 
 router = APIRouter(prefix="/api/v1", tags=["coursework"])
 bearer = HTTPBearer(auto_error=False)
 
 
-def development_user(request: Request, credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
+def development_user(request: Request, credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)], db: Annotated[Session,Depends(get_db)]):
+    settings = get_settings()
+    account=authenticated_account(request,db,settings,credentials.credentials if credentials else None)
+    if account is not None:return account.user_id
     if credentials is None and not request.cookies.get(COOKIE):
         raise HTTPException(401, "Authentication required", headers={"WWW-Authenticate": "Bearer"})
     settings = get_settings()
@@ -66,13 +70,17 @@ class CourseResponse(Record):
 class ProfileResponse(Record):
     id: int
     display_name: str
+    email: str | None = None
 
 
-@router.get('/me', response_model=ProfileResponse)
+@router.get('/me', response_model=ProfileResponse,response_model_exclude_none=True)
 def profile(db: DB, user_id: Identity):
     user = db.get(User, user_id)
     if user is None:
         raise HTTPException(401, 'Account unavailable')
+    if get_settings().account_auth_enabled:
+        credential=db.get(AccountCredential,user_id)
+        return {'id':user.id,'display_name':user.display_name,'email':credential.email}
     return user
 
 

@@ -78,6 +78,7 @@ test('mobile sends the account bearer token and clears it only after sign-out su
   }, null, { accountSession: 'bearer' });
 
   await api.signIn('student@example.test', 'test password');
+  assert.equal(JSON.parse(requests[0].options.body).session_type,'bearer');
   await assert.rejects(api.signOut(), /backend is not configured/);
   await api.courses();
   logoutStatus = 204;
@@ -87,6 +88,43 @@ test('mobile sends the account bearer token and clears it only after sign-out su
   assert.equal(requests[2].options.headers.Authorization, 'Bearer synthetic-account-token');
   assert.equal(requests[3].options.headers.Authorization, 'Bearer synthetic-account-token');
   assert.equal(requests[4].options.headers.Authorization, undefined);
+});
+
+test('account session expiry clears bearer state and notifies the login screen',async()=>{
+  let expired=0,fail=false;const calls=[];
+  const api=makeCanvasApi('https://courseflow.example.test',async(url,options)=>{
+    calls.push(options);
+    if(url.endsWith('/login'))return Response.json({access_token:'synthetic-account-token'});
+    return fail?new Response(null,{status:401}):Response.json({id:1});
+  },null,{accountSession:'bearer'});
+  const unsubscribe=api.onSessionExpired(()=>expired++);
+  await api.signIn('student@example.test','test password');fail=true;
+  await assert.rejects(api.profile(),/session has expired/);assert.equal(expired,1);
+  unsubscribe();fail=false;await api.profile();assert.equal(calls.at(-1).headers.Authorization,undefined);
+});
+
+test('local HTTP account preview must be explicitly enabled and never allows LAN HTTP',async()=>{
+  const api=makeCanvasApi('http://localhost:8000',async()=>new Response(null,{status:204}),null,{accountSession:'cookie',allowLocalAccountHttp:true});
+  await api.signIn('student@example.test','test password');
+  const lan=makeCanvasApi('http://192.168.1.5:8000',()=>assert.fail('LAN HTTP is forbidden'),null,{accountSession:'bearer',allowLocalAccountHttp:true});
+  await assert.rejects(lan.signIn('student@example.test','test password'),/HTTPS/);
+});
+
+test('registration sends confirmation and keeps the new native session',async()=>{
+  const calls=[];
+  const api=makeCanvasApi('https://courseflow.example.test',async(url,options)=>{
+    calls.push({url,options});return Response.json(url.endsWith('/register')?{access_token:'synthetic-new-account'}:{id:5});
+  },null,{accountSession:'bearer'});
+  await api.register('New Student','new@example.test','synthetic password','synthetic password');await api.profile();
+  assert.deepEqual(JSON.parse(calls[0].options.body),{display_name:'New Student',email:'new@example.test',password:'synthetic password',confirm_password:'synthetic password',session_type:'bearer'});
+  assert.equal(calls[1].options.headers.Authorization,'Bearer synthetic-new-account');
+});
+
+test('registration shows duplicate-email errors and refuses LAN HTTP',async()=>{
+  const api=makeCanvasApi('https://courseflow.example.test',async()=>Response.json({detail:'This email is already registered. Please sign in'},{status:409}),null,{accountSession:'cookie'});
+  await assert.rejects(api.register('Student','new@example.test','password','password'),/already registered/);
+  const unsafe=makeCanvasApi('http://192.168.0.5:8000',()=>assert.fail('Do not send passwords over LAN HTTP'));
+  await assert.rejects(unsafe.register('Student','new@example.test','password','password'),/HTTPS/);
 });
 test('Canvas account connection uses the authenticated status, authorize, and disconnect endpoints', async () => {
   const requests = [];

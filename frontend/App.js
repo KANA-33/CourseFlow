@@ -8,9 +8,9 @@ import CoursePicker from './src/CoursePicker';
 import StudyWorkspace from './src/StudyWorkspace';
 import { gradeQuiz, visibleTasks } from './src/model.mjs';
 import { canvasSyncDisplay } from './src/profile.mjs';
-import { canvasAuthorizationUrl } from './src/canvasConnection.mjs';
 import { accountAuthEnabled, api } from './src/api';
-import { buildLiveData, calendarTasks, currentTermCourses, CURRENT_TERM, friendlyDateTime, nextStudyAssignment } from './src/liveData.mjs';
+import { buildLiveData, calendarTasks, currentTermCourses, CURRENT_TERM, friendlyDateTime } from './src/liveData.mjs';
+import { nextClassPreviews, classTimeLabel } from './src/nextClass.mjs';
 import { createAutoSync } from './src/autoSync.mjs';
 
 const C = { bg: '#F6F7F2', ink: '#253C31', green: '#315F48', muted: '#7C8677', line: '#E5E9DF', soft: '#E9EFDF' };
@@ -48,7 +48,12 @@ function Title({ text, caption, action }) {
     {caption && <Text style={s.caption}>{caption}</Text>}</View>{action}</View>;
 }
 
-function Workspace({ onManageCanvas, onSignOut, onSessionExpired, signingOut, signOutError, canvasStatusError }) {
+function Workspace({ canvasConnection,canvasPending,onCheckCanvas,onSignOut,onSessionExpired,signingOut,signOutError,canvasStatusError }) {
+  const canvasReady=!accountAuthEnabled || canvasConnection?.status==='connected';
+  const [classSchedules,setClassSchedules]=useState({}),[scheduleLoading,setScheduleLoading]=useState(false),[scheduleError,setScheduleError]=useState('');
+  const [previewSelection,setPreviewSelection]=useState(null);
+  const [clockNow,setClockNow]=useState(()=>new Date());
+  useEffect(()=>{const timer=setInterval(()=>setClockNow(new Date()),30000);return()=>clearInterval(timer);},[]);
   const [D, setData] = useState(() => buildLiveData({}));
   const [connectionError,setConnectionError] = useState('');
   const [refreshing,setRefreshing] = useState(true);
@@ -94,13 +99,20 @@ function Workspace({ onManageCanvas, onSignOut, onSessionExpired, signingOut, si
   const qs = getLesson(assessment?.quizLesson)?.quiz || [];
   const notify = text => { setNotice(text); clearTimeout(timer.current); timer.current = setTimeout(() => setNotice(''), 2400); };
   const top = () => scroll.current?.scrollTo({ y: 0, animated: false });
-  syncRuntime.current={loaded,refreshing,syncing};
+  syncRuntime.current={loaded,refreshing,syncing,canvasReady};
 
   async function reload() {
     const version=++generation.current;
     setRefreshing(true);setConnectionError('');
     try {
       if (!accountAuthEnabled) await api.connect();
+      if(accountAuthEnabled && !canvasReady){
+        const profile=await api.profile();
+        if(version!==generation.current)return false;
+        setData(buildLiveData({profile}));setSyncState(null);setSyncing(false);
+        setCalendarItems([]);setCalendarError('');setCourseOpen(false);setCourseId(null);setSheet(null);setCoursePickerOpen(false);setPrefs(INITIAL);setLoaded(true);
+        return true;
+      }
       const [allCourses,tasks,profile,status]=await Promise.all([api.courses(),api.tasks(),api.profile(),api.syncStatus()]);
       const courses=currentTermCourses(allCourses);
       const [assignments,modules]=await Promise.all([
@@ -118,9 +130,23 @@ function Workspace({ onManageCanvas, onSignOut, onSessionExpired, signingOut, si
     } catch(error){if(version===generation.current){setConnectionError(error.message);autoSync.current?.failed(error);}}
     finally{if(version===generation.current)setRefreshing(false);}
   }
-  useEffect(()=>{reload();return()=>{generation.current++;clearTimeout(timer.current);};},[]);
+  useEffect(()=>{reload();return()=>{generation.current++;clearTimeout(timer.current);};},[canvasReady]);
   useEffect(()=>{
-    const active=()=>!syncRuntime.current.refreshing&&
+    let active=true;
+    setClassSchedules({});setScheduleError('');
+    if(!canvasReady||!D.courses.length){setScheduleLoading(false);return()=>{active=false;};}
+    setScheduleLoading(true);
+    Promise.allSettled(D.courses.map(async course=>[course.id,(await api.syllabus(course.id)).class_schedule])).then(results=>{
+      if(!active)return;
+      setClassSchedules(Object.fromEntries(results.filter(r=>r.status==='fulfilled').map(r=>r.value)));
+      if(results.some(r=>r.status==='rejected'))setScheduleError('Some course timetables could not be loaded.');
+      setScheduleLoading(false);setClockNow(new Date());
+    });
+    return()=>{active=false;};
+  },[D.courses,canvasReady]);
+
+  useEffect(()=>{
+    const active=()=>syncRuntime.current.canvasReady&&!syncRuntime.current.refreshing&&
       (Platform.OS==='web'?typeof document!=='undefined'&&document.visibilityState==='visible':AppState.currentState==='active');
     const controller=createAutoSync({
       getStatus: async () => {
@@ -155,7 +181,7 @@ function Workspace({ onManageCanvas, onSignOut, onSessionExpired, signingOut, si
     if(loaded&&!refreshing)autoSync.current?.check();
   },[loaded,refreshing,syncState]);
   useEffect(()=>{
-    if(!syncing)return;
+    if(!syncing || !canvasReady)return;
     let active=true;
     const poll=async()=>{
       try{
@@ -180,9 +206,9 @@ function Workspace({ onManageCanvas, onSignOut, onSessionExpired, signingOut, si
       }catch(error){if(active){autoSync.current?.failed(error);setSyncing(false);setConnectionError(error.message);}}
     };
     poll();return()=>{active=false;clearTimeout(syncTimer.current);};
-  },[syncing]);
+  },[syncing,canvasReady]);
   async function syncCanvas(){
-    if (syncing || requestingSync) return;
+    if (!canvasReady || syncing || requestingSync) return;
     setConnectionError('');
     setRequestingSync(true);
     try {
@@ -276,20 +302,37 @@ function Workspace({ onManageCanvas, onSignOut, onSessionExpired, signingOut, si
     </View>;
   }
   function todo() {
-    const assignment = nextStudyAssignment(D.schedule, D.tasks);
-    const reviewCourse = assignment && getCourse(assignment.course);
+    const previews=nextClassPreviews(D.courses,classSchedules,clockNow);
+    const previewKey=item=>`${item.course.id}:${item.startsAt}`;
+    const previewIndex=Math.max(0,previews.findIndex(item=>previewKey(item)===previewSelection));
+    const preview=previews[previewIndex];
+    const selectPreview=direction=>{
+      const next=previews[(previewIndex+direction+previews.length)%previews.length];
+      if(next)setPreviewSelection(previewKey(next));
+    };
     return <>
       <View style={[s.card, s.studyNext]}>
-        <Text accessibilityRole="header" style={s.sectionTitle}>Study next</Text>
-        {reviewCourse ? <>
-          <Text style={s.studyNextTitle}>{assignment.title}</Text>
-          <Text style={s.studyNextDetails}>{reviewCourse.code} · Due {friendlyDateTime(assignment.dueAt)}</Text>
-          <Button title="Start review" icon="arrow-right" primary style={s.studyNextButton} onPress={() => {
-            setCourseId(reviewCourse.id);
-            setMode('review');
+        <View style={s.rowBetween}>
+          <Text accessibilityRole="header" style={s.sectionTitle}>Study next</Text>
+          {previews.length>0&&<View style={{flexDirection:'row',alignItems:'center',gap:10}}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Previous preview course" disabled={previews.length<2}
+              onPress={()=>selectPreview(-1)} style={[s.previewArrow,previews.length<2&&{opacity:.35}]}><Icon name="chevron-left" size={20}/></Pressable>
+            <Text accessibilityLiveRegion="polite" style={s.studyNextDetails}>{previewIndex+1} / {previews.length}</Text>
+            <Pressable accessibilityRole="button" accessibilityLabel="Next preview course" disabled={previews.length<2}
+              onPress={()=>selectPreview(1)} style={[s.previewArrow,previews.length<2&&{opacity:.35}]}><Icon name="chevron-right" size={20}/></Pressable>
+          </View>}
+        </View>
+        {preview ? <>
+          <Text style={s.studyNextTitle}>{preview.course.name}</Text>
+          <Text style={s.studyNextDetails}>{preview.course.code} · Next class: {classTimeLabel(preview)}</Text>
+          <Text style={s.studyNextDetails}>Preview the courses on your next class day.</Text>
+          <Button title="Start preview" icon="arrow-right" primary style={s.studyNextButton} onPress={() => {
+            setCourseId(preview.course.id);
+            setMode('preview');
             navigate('study');
           }} />
-        </> : <Text style={s.studyNextDetails}>No upcoming assignments to review.</Text>}
+        </> : <Text style={s.studyNextDetails}>{scheduleLoading?'Checking class timetables…':scheduleError||'No upcoming class with a confirmed timetable. Choose a course in Study to preview.'}</Text>}
+        {!!preview&&!!scheduleError&&<Text style={s.studyNextDetails}>{scheduleError}</Text>}
       </View>
       {calendar()}
       <View style={[s.rowBetween,{marginBottom:18}]}>
@@ -312,6 +355,7 @@ function Workspace({ onManageCanvas, onSignOut, onSessionExpired, signingOut, si
     </>;
   }
   function courses() {
+    if(!D.courses.length)return <><Title text="Courses"/><View style={[s.card,s.padding]}><Text style={s.sectionTitle}>No courses yet</Text><Text style={s.caption}>You can set up your Canvas connection in Profile whenever you are ready.</Text></View></>;
     if (!courseOpen) return <><Title text="Courses" caption={`${D.semester} · ${D.courses.length} courses`} /><View style={s.courseList}>{D.courses.map(c =>
       <Pressable accessibilityRole="button" accessibilityLabel={`Open ${c.short}`} onPress={() => openCourse(c.id)} key={c.id} style={({ pressed }) => [s.card, s.courseRow, pressed && s.coursePressed]}>
         <View style={[s.courseIcon, { backgroundColor: colors[c.color][0] }]}><Icon name="book-open" size={27} color={colors[c.color][1]} /></View>
@@ -331,6 +375,7 @@ function Workspace({ onManageCanvas, onSignOut, onSessionExpired, signingOut, si
     setTab('courses'); setMaterialWeeks(null); setStudyMaterialOrigin(true); setCourseSection('schedule'); setCourseOpen(true); top();
   }
   function study() {
+    if(!D.courses.length)return <><Title text="Study"/><View style={[s.card,s.padding]}><Text style={s.sectionTitle}>Your study space is ready</Text><Text style={s.caption}>Course materials and learning content will appear here when courses are available. Canvas settings are in Profile.</Text></View></>;
     return <StudyWorkspace key={course?.id || 'empty'} course={course} mode={mode} onChooseCourse={()=>setCoursePickerOpen(true)}/>;
   }
   function quiz() {
@@ -371,6 +416,7 @@ function Workspace({ onManageCanvas, onSignOut, onSessionExpired, signingOut, si
     </View>;
   }
   function profile() {
+    const linked=accountAuthEnabled?canvasConnection?.status==='connected':loaded;
     const name = D.profile?.display_name?.trim();
     const initials = name?.split(/\s+/).slice(0, 2).map(part => Array.from(part)[0]).join('').toLocaleUpperCase();
     const sync = canvasSyncDisplay(syncState, { syncing, requesting: requestingSync, error: connectionError });
@@ -390,20 +436,24 @@ function Workspace({ onManageCanvas, onSignOut, onSessionExpired, signingOut, si
       <View style={[s.card, s.padding, s.accountSection]}>
         <View style={s.inline}>
           <Icon name="link" />
-          <Text accessibilityRole="header" style={s.sectionTitle}>{onManageCanvas || loaded ? 'Connected to Canvas' : 'Canvas'}</Text>
+          <Text accessibilityRole="header" style={s.sectionTitle}>Canvas connection</Text>
         </View>
         <View style={s.syncDetails}>
+          <Text accessibilityRole="status" style={s.profileStatus}>{linked?'Connected':canvasPending?'Checking connection…':'Not connected'}</Text>
+          {!linked&&<Text style={s.profileDetail}>You can use CourseFlow now and manage your Canvas connection here later.</Text>}
+          {linked&&<>
           <Text style={s.profileDetail}>{lastSync ? `Last synced ${lastSync}` : 'No successful sync yet.'}</Text>
           {sync.tone !== 'success' && <Text accessibilityRole="status" style={[s.profileStatus, sync.tone === 'error' && s.welcomeError, sync.tone === 'warning' && s.syncWarning]}>
             {sync.label}
           </Text>}
+          </>}
         </View>
         {syncing && !!syncState?.message && <Text style={s.profileDetail}>{syncState.message}</Text>}
         {!!syncError && <Text accessibilityRole="alert" style={s.welcomeError}>{syncError}</Text>}
         {syncState?.warnings?.map((warning,index)=><Text key={index} style={s.profileDetail}>{warning}</Text>)}
-        <Button title={sync.action} icon="refresh-cw" primary disabled={syncing || requestingSync || refreshing || signingOut} onPress={syncCanvas} />
+        {linked&&<Button title={sync.action} icon="refresh-cw" primary disabled={syncing || requestingSync || refreshing || signingOut} onPress={syncCanvas} />}
         {!!canvasStatusError && <Text accessibilityRole="alert" style={s.welcomeError}>{canvasStatusError}</Text>}
-        {onManageCanvas && <Button title="Manage Canvas connection" onPress={onManageCanvas} disabled={signingOut} />}
+        {onCheckCanvas&&<Button title={canvasPending?'Checking…':'Connect Canvas'} icon="link" disabled={!!canvasPending||signingOut} onPress={async()=>{const status=await onCheckCanvas();if(status)notify(status.status==='connected'?'Canvas connected.':'Canvas is not connected.');}}/>}
       </View>
       <View style={s.accountSection}>
         <Button title="About CourseFlow" icon="info" onPress={() => setSheet({ type: 'about' })} />
@@ -464,7 +514,7 @@ function Workspace({ onManageCanvas, onSignOut, onSessionExpired, signingOut, si
       <Pressable accessibilityRole="button" accessibilityLabel="Open profile" onPress={() => navigate('profile')} style={s.profileTouch}>
         <View style={s.profileAvatar}><Icon name="user" size={19} /></View>
       </Pressable>
-      <Pressable accessibilityRole="button" accessibilityLabel="Sync Canvas now" disabled={refreshing || syncing || requestingSync} onPress={syncCanvas} style={s.demoBadge}><Icon name="refresh-cw" size={14}/><Text style={s.demoText}>{syncing?`${syncState?.progress || 0}%`:refreshing || requestingSync?'Loading':'Sync'}</Text></Pressable>
+      {canvasReady&&<Pressable accessibilityRole="button" accessibilityLabel="Sync Canvas now" disabled={refreshing || syncing || requestingSync} onPress={syncCanvas} style={s.demoBadge}><Icon name="refresh-cw" size={14}/><Text style={s.demoText}>{syncing?`${syncState?.progress || 0}%`:refreshing || requestingSync?'Loading':'Sync'}</Text></Pressable>}
     </View>}
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" contentContainerStyle={[s.content, courseOpen && s.courseContent]} showsVerticalScrollIndicator={false}>
@@ -494,116 +544,39 @@ function Workspace({ onManageCanvas, onSignOut, onSessionExpired, signingOut, si
   </SafeAreaView>;
 }
 function CanvasAccess({ onSignOut, onSessionExpired, signingOut, signOutError }) {
-  const [connection, setConnection] = useState(null);
-  const [managing, setManaging] = useState(false);
-  const [pending, setPending] = useState('status');
-  const [error, setError] = useState('');
-  const [openedCanvas, setOpenedCanvas] = useState(false);
-  const inFlight = useRef(false);
-
-  const run = useCallback(async (action, operation) => {
-    if (inFlight.current) return;
-    inFlight.current = true;
-    setPending(action);
-    setError('');
-    try {
-      await operation();
-    } catch (failure) {
-      if (failure.status === 401) onSessionExpired();
-      else setError(failure.message);
-    } finally {
-      inFlight.current = false;
-      setPending(null);
-    }
-  }, [onSessionExpired]);
-
-  const checkConnection = useCallback(() => run('status', async () => {
-    const status = await api.canvasConnection();
-    if (!['connected', 'disconnected', 'expired'].includes(status?.status)) {
-      throw new Error(status?.message || 'Canvas connection status is unavailable.');
-    }
-    setConnection(status);
-    if (status.status === 'connected') setOpenedCanvas(false);
-  }), [run]);
-
-  useEffect(() => {
+  const [connection,setConnection]=useState(null);
+  const [pending,setPending]=useState(false);
+  const [error,setError]=useState('');
+  const inFlight=useRef(false);
+  const checkConnection=useCallback(async()=>{
+    if(inFlight.current)return null;
+    inFlight.current=true;setPending(true);setError('');
+    try{
+      const status=await api.canvasConnection();
+      if(!['connected','disconnected','expired'].includes(status?.status))throw new Error('Canvas connection status is unavailable.');
+      setConnection(status);return status;
+    }catch(failure){
+      if(failure.status===401)onSessionExpired();else setError(failure.message);
+      return null;
+    }finally{inFlight.current=false;setPending(false);}
+  },[onSessionExpired]);
+  useEffect(()=>{
     checkConnection();
-    if (Platform.OS === 'web') {
-      window.addEventListener('focus', checkConnection);
-      return () => window.removeEventListener('focus', checkConnection);
+    if(Platform.OS==='web'){
+      window.addEventListener('focus',checkConnection);
+      return()=>window.removeEventListener('focus',checkConnection);
     }
-    const subscription = AppState.addEventListener('change', state => {
-      if (state === 'active') checkConnection();
-    });
-    return () => subscription.remove();
-  }, [checkConnection]);
-
-  function authorize() {
-    return run('authorize', async () => {
-      const url = canvasAuthorizationUrl(await api.authorizeCanvas());
-      if (Platform.OS === 'web') window.location.assign(url);
-      else {
-        await Linking.openURL(url);
-        setOpenedCanvas(true);
-      }
-    });
-  }
-
-  function disconnect() {
-    return run('disconnect', async () => {
-      await api.disconnectCanvas();
-      setConnection({status:'disconnected'});
-      setOpenedCanvas(false);
-      setManaging(false);
-    });
-  }
-
-  const connected = connection?.status === 'connected';
-  if (connected && !managing) {
-    return <Workspace onManageCanvas={() => {setManaging(true); checkConnection();}}
-      onSignOut={onSignOut} onSessionExpired={onSessionExpired} signingOut={signingOut} signOutError={signOutError} canvasStatusError={error} />;
-  }
-
-  const expired = connection?.status === 'expired';
-  const canConnect = expired || connection?.status === 'disconnected';
-  const disabled = !!pending || signingOut;
-  const status = pending === 'status' ? 'Checking your connection…' : connected ? 'Connected' :
-    expired ? 'Authorization expired' : canConnect ? 'Not connected' : 'Connection status unavailable';
-
-  return <SafeAreaView style={s.safe}>
-    <StatusBar style="dark" />
-    <ScrollView contentContainerStyle={s.welcomeLayout}>
-      <View style={[s.card, s.welcomeCard]}>
-        <View style={s.welcomeIcon}><Icon name="link" size={25} /></View>
-        <View style={s.welcomeIntro}>
-          <Text accessibilityRole="header" style={s.welcomeTitle}>{connected ? 'Canvas connection' : 'Connect Canvas'}</Text>
-          <Text accessibilityRole="status" style={s.profileStatus}>{status}</Text>
-          <Text style={s.welcomeDescription}>
-            {connected ? (connection.canvas_name || 'Your Canvas account is linked to CourseFlow.') :
-              'Authorize CourseFlow in Canvas to import your courses and assignments.'}
-          </Text>
-          {!!connection?.message && <Text style={s.profileDetail}>{connection.message}</Text>}
-          {openedCanvas && <Text style={s.profileDetail}>Once you approve access in Canvas, return here and tap Check connection.</Text>}
-        </View>
-        {!!error && <Text accessibilityRole="alert" style={s.welcomeError}>{error}</Text>}
-        {canConnect && <View style={s.canvasConnectAction}>
-          <Button title={pending === 'authorize' ? 'Opening Canvas…' : expired ? 'Reconnect Canvas' : 'Connect Canvas'}
-            primary disabled={disabled} onPress={authorize} />
-          <Text style={s.profileDetail}>You’ll sign in on your school’s Canvas page.</Text>
-        </View>}
-        {connected ? <>
-          <Button title="Go to To-do" primary disabled={disabled} onPress={() => setManaging(false)} />
-          <Button title={pending === 'disconnect' ? 'Disconnecting…' : 'Disconnect Canvas'} disabled={disabled} onPress={disconnect} />
-        </> : <Button title={pending === 'status' ? 'Checking…' : 'Check connection'}
-          disabled={disabled} onPress={checkConnection} />}
-        <Button title={signingOut ? 'Signing out…' : 'Sign out'} disabled={signingOut} onPress={onSignOut} />
-        {!!signOutError && <Text accessibilityRole="alert" style={s.welcomeError}>{signOutError}</Text>}
-      </View>
-    </ScrollView>
-  </SafeAreaView>;
+    const subscription=AppState.addEventListener('change',state=>{if(state==='active')checkConnection();});
+    return()=>subscription.remove();
+  },[checkConnection]);
+  return <Workspace canvasConnection={connection} canvasPending={pending} onCheckCanvas={checkConnection}
+    onSignOut={onSignOut} onSessionExpired={onSessionExpired} signingOut={signingOut} signOutError={signOutError} canvasStatusError={error}/>;
 }
 
 function AccountAccess() {
+  const [creatingAccount,setCreatingAccount]=useState(false);
+  const [displayName,setDisplayName]=useState('');
+  const [confirmPassword,setConfirmPassword]=useState('');
   const [signedIn, setSignedIn] = useState(false);
   const [restoring, setRestoring] = useState(Platform.OS === 'web');
   const [pending, setPending] = useState(false);
@@ -632,12 +605,19 @@ function AccountAccess() {
       setError('Enter your email and password.');
       return;
     }
+    if(creatingAccount){
+      if(!displayName.trim()){setError('Enter your display name.');return;}
+      if(password.length<12||password.length>128){setError('Use a password with 12 to 128 characters.');return;}
+      if(password!==confirmPassword){setError('Passwords do not match.');return;}
+    }
     submitting.current = true;
     setPending(true);
     setError('');
     try {
-      await api.signIn(email.trim(), password);
+      if(creatingAccount)await api.register(displayName.trim(),email.trim(),password,confirmPassword);
+      else await api.signIn(email.trim(), password);
       setPassword('');
+      setConfirmPassword('');setCreatingAccount(false);
       setSignedIn(true);
     } catch (failure) {
       setError(failure.message);
@@ -655,6 +635,7 @@ function AccountAccess() {
     try {
       await api.signOut();
       setEmail('');
+      setPassword('');setConfirmPassword('');setCreatingAccount(false);
       setSignedIn(false);
     } catch (failure) {
       setSignOutError(failure.message);
@@ -670,6 +651,8 @@ function AccountAccess() {
     setError('Your session has expired. Please sign in again.');
   }, []);
 
+  useEffect(()=>signedIn?api.onSessionExpired(sessionExpired):undefined,[signedIn,sessionExpired]);
+
   return <>
     {restoring
       ? <SafeAreaView style={s.safe}><Text accessibilityRole="status" style={s.empty}>Checking your session…</Text></SafeAreaView>
@@ -682,19 +665,22 @@ function AccountAccess() {
             <View style={[s.card, s.welcomeCard]}>
               <View style={s.welcomeIcon}><Icon name="book-open" size={25} /></View>
               <View style={s.welcomeIntro}>
-                <Text accessibilityRole="header" style={s.welcomeTitle}>CourseFlow</Text>
-                <Text style={s.welcomeDescription}>Sign in to see your courses and study tasks.</Text>
+                <Text accessibilityRole="header" style={s.welcomeTitle}>{creatingAccount?'Create account':'CourseFlow'}</Text>
+                <Text style={s.welcomeDescription}>{creatingAccount?'Create your CourseFlow account to start organizing your learning.':'Sign in to see your courses and study tasks.'}</Text>
               </View>
               <View style={s.welcomeIntro}>
+                {creatingAccount&&<><Text style={s.rowTitle}>Display name</Text><TextInput accessibilityLabel="Display name" autoComplete="name" value={displayName} maxLength={100} onChangeText={setDisplayName} editable={!pending} style={s.loginInput}/></>}
                 <Text style={s.rowTitle}>Email</Text>
                 <TextInput accessibilityLabel="Email" autoCapitalize="none" autoCorrect={false} autoComplete="email"
                   keyboardType="email-address" value={email} onChangeText={setEmail} editable={!pending} style={s.loginInput} />
                 <Text style={s.rowTitle}>Password</Text>
-                <TextInput accessibilityLabel="Password" autoComplete="current-password" secureTextEntry
-                  value={password} onChangeText={setPassword} editable={!pending} onSubmitEditing={signIn} style={s.loginInput} />
+                <TextInput accessibilityLabel="Password" autoComplete={creatingAccount?'new-password':'current-password'} secureTextEntry
+                  value={password} onChangeText={setPassword} editable={!pending} maxLength={128} onSubmitEditing={creatingAccount?undefined:signIn} style={s.loginInput} />
+                {creatingAccount&&<><Text style={s.profileDetail}>Use 12 to 128 characters.</Text><Text style={s.rowTitle}>Confirm password</Text><TextInput accessibilityLabel="Confirm password" autoComplete="new-password" secureTextEntry value={confirmPassword} maxLength={128} onChangeText={setConfirmPassword} editable={!pending} onSubmitEditing={signIn} style={s.loginInput}/></>}
               </View>
               {!!error && <Text accessibilityRole="alert" style={s.welcomeError}>{error}</Text>}
-              <Button title={pending ? 'Signing in…' : 'Sign in'} primary disabled={pending} onPress={signIn} />
+              <Button title={pending ? (creatingAccount?'Creating account…':'Signing in…') : (creatingAccount?'Create account':'Sign in')} primary disabled={pending} onPress={signIn} />
+              <Button title={creatingAccount?'Already have an account? Sign in':'Create an account'} disabled={pending} onPress={()=>{setCreatingAccount(value=>!value);setPassword('');setConfirmPassword('');setError('');}}/>
             </View>
           </ScrollView>
         </KeyboardAvoidingView>
@@ -738,6 +724,7 @@ const s = StyleSheet.create({
   calendarWeekday: { fontSize: 11, color: C.muted }, calendarNumber: { fontSize: 20, fontWeight: '600', color: C.ink },
   calendarSelectedText: { color: 'white' }, calendarDot: { width: 4, height: 4, borderRadius: 2 },
   courseFilter: { flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 44, paddingHorizontal: 10, borderRadius: 10, backgroundColor: C.soft },
+  previewArrow: {width:44,height:44,alignItems:'center',justifyContent:'center',borderRadius:22,backgroundColor:'#E3EBD9'},
   studyNext: { backgroundColor: '#EEF3E7', padding: 16, marginBottom: 22, gap: 6 },
   studyNextTitle: { fontSize: 20, lineHeight: 26, fontWeight: '600', color: C.ink },
   studyNextDetails: { fontSize: 13, lineHeight: 19, color: C.green },

@@ -1,9 +1,11 @@
-export function makeCanvasApi(base = 'http://localhost:8000', fetcher = fetch, mobileSession = null, { accountSession = null } = {}) {
+export function makeCanvasApi(base = 'http://localhost:8000', fetcher = fetch, mobileSession = null, { accountSession = null, allowLocalAccountHttp = false } = {}) {
   const useBearer = accountSession === 'bearer';
   let accessToken = null;
+  const sessionListeners=new Set();
+  const localHttp=allowLocalAccountHttp && /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/?$/i.test(base);
 
   async function request(path, options = {}) {
-    if ((accountSession || path === '/api/v1/auth/login') && !/^https:\/\//i.test(base)) {
+    if ((accountSession || ['/api/v1/auth/login','/api/v1/auth/register'].includes(path)) && !/^https:\/\//i.test(base) && !localHttp) {
       throw new Error('Account sign-in requires an HTTPS API address. Set EXPO_PUBLIC_API_URL.');
     }
     const token = mobileSession ? await mobileSession.connect() : accessToken;
@@ -17,14 +19,18 @@ export function makeCanvasApi(base = 'http://localhost:8000', fetcher = fetch, m
       throw new Error('Cannot reach the API. Check that the backend is running and this web address is allowed.');
     }
     if (!response.ok) {
+      if(accountSession && response.status===401 && !['/api/v1/auth/login','/api/v1/auth/register'].includes(path)){
+        accessToken=null;sessionListeners.forEach(handler=>handler());
+      }
       const messages = { 401: 'Your session has expired. Please sign in again.', 403: 'Access unavailable.',
-        404: 'This item is no longer available.', 503: 'Local backend is not configured.' };
+        404: 'This item is no longer available.', 429:'Too many sign-in attempts. Please try again later.',503: 'Local backend is not configured.' };
       const message = path === '/api/v1/auth/login' && response.status === 401
         ? 'The email or password is incorrect.'
         : messages[response.status] || `Request failed (${response.status}).`;
       const error = new Error(message);
-      if(path.includes('/study-') || path.startsWith('/api/v1/canvas/connection')){
-        try{const data=await response.json();if(typeof data.detail==='string')error.message=data.detail;}catch{}
+      if(path.includes('/study-') || path.startsWith('/api/v1/canvas/connection') || path==='/api/v1/auth/register'){
+        try{const data=await response.json();if(typeof data.detail==='string')error.message=data.detail;
+          else if(Array.isArray(data.detail)&&data.detail[0]?.msg)error.message=data.detail[0].msg;}catch{}
       }
       error.status = response.status;
       throw error;
@@ -36,12 +42,17 @@ export function makeCanvasApi(base = 'http://localhost:8000', fetcher = fetch, m
     async signIn(email, password) {
       const session = await request('/api/v1/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email, password, ...(useBearer?{session_type:'bearer'}:{}) }),
       });
       if (useBearer) {
         if (!session?.access_token) throw new Error('The server did not return a mobile session.');
         accessToken = session.access_token;
       }
+    },
+    async register(displayName,email,password,confirmPassword) {
+      const session=await request('/api/v1/auth/register',{method:'POST',body:JSON.stringify({
+        display_name:displayName,email,password,confirm_password:confirmPassword,...(useBearer?{session_type:'bearer'}:{})})});
+      if(useBearer){if(!session?.access_token)throw new Error('The server did not return a mobile session.');accessToken=session.access_token;}
     },
     async signOut() {
       try {
@@ -52,6 +63,7 @@ export function makeCanvasApi(base = 'http://localhost:8000', fetcher = fetch, m
       accessToken = null;
     },
     clearSession() { accessToken = null; },
+    onSessionExpired(handler) {sessionListeners.add(handler);return()=>sessionListeners.delete(handler);},
     canvasConnection: () => request('/api/v1/canvas/connection'),
     authorizeCanvas: () => request('/api/v1/canvas/connection/authorize', { method: 'POST' }),
     disconnectCanvas: () => request('/api/v1/canvas/connection', { method: 'DELETE' }),
@@ -69,8 +81,11 @@ export function makeCanvasApi(base = 'http://localhost:8000', fetcher = fetch, m
     syllabus: id => request(`/api/v1/courses/${id}/syllabus`),
     grades: id => request(`/api/v1/courses/${id}/grades`),
     studySources: id => request(`/api/v1/courses/${id}/study-sources`),
+    studySourceScope: (course,file) => request(`/api/v1/courses/${course}/study-sources/${file}/scope`),
+    studySourceContent: (course,file) => request(`/api/v1/courses/${course}/study-sources/${file}/content`),
     prepareStudySource: (course,file) => request(`/api/v1/courses/${course}/study-sources/${file}/prepare`,{method:'POST'}),
     studyHistory: course => request(`/api/v1/courses/${course}/study-content`),
+    studyVideos: (course,id) => request(`/api/v1/courses/${course}/study-content/${id}/videos`,{method:'POST'}),
     generateStudy: (course,body) => request(`/api/v1/courses/${course}/study-content`,{method:'POST',body:JSON.stringify(body)}),
     submitStudyQuiz: (course,id,answers) => request(`/api/v1/courses/${course}/study-content/${id}/attempts`,{method:'POST',body:JSON.stringify({answers})}),
     moduleItems: (course,module) => request(`/api/v1/courses/${course}/modules/${module}/items`),

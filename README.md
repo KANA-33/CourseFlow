@@ -15,7 +15,7 @@ CourseFlow is a capstone project that brings Canvas coursework into a single das
 | Canvas | Sync imports active student courses, assignments, modules, and file metadata. Profile shows progress, access warnings, and the last successful sync. The app fetches calendar entries, course materials, and grades from Canvas as needed. |
 | Personal tasks | CourseFlow stores task completion in PostgreSQL. CourseFlow reads Canvas without changing assignments, submissions, or grades. |
 | AI study | Choose an accessible PDF, PPTX, TXT, or MD file to generate a cited preview, review, or practice quiz. Study history and quiz attempts are saved. Generation requires a backend OpenAI key. |
-| Accounts | The backend supports local browser and Expo Go development sessions. The frontend has CourseFlow sign-in and Connect Canvas screens. Live CourseFlow account endpoints and per-user Canvas OAuth are pending. |
+| Accounts | Account creation, email/password login, logout, current-user lookup and revocable sessions are implemented. See [account setup](docs/ACCOUNT_AUTH.md). Local demo sessions remain optional; per-user Canvas OAuth is pending. |
 
 ## Get started
 
