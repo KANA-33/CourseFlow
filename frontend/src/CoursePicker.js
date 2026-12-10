@@ -1,42 +1,44 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Animated, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import Animated, { ReduceMotion, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import { scheduleOnRN } from 'react-native-worklets';
+import { EASE_SHEET, PressableScale, enter, haptic } from './motion';
 import { SafeAreaProvider, SafeAreaView, initialWindowMetrics } from 'react-native-safe-area-context';
 import Feather from '@expo/vector-icons/Feather';
 
 export default function CoursePicker({ visible, courses, semester, selectedId, onSelect, onClose }) {
   const [presented, setPresented] = useState(visible);
-  const progress = useRef(new Animated.Value(0)).current;
+  const progress = useSharedValue(0);
   const { width } = useWindowDimensions();
   const drawerWidth = Math.min(320, width * .84);
   useEffect(() => {
     if (visible) setPresented(true);
-    const animation = Animated.timing(progress, {
-      toValue: visible ? 1 : 0,
-      duration: visible ? 220 : 170,
-      useNativeDriver: Platform.OS !== 'web',
-    });
-    animation.start(({ finished }) => { if (finished && !visible) setPresented(false); });
-    return () => animation.stop();
+    progress.set(withTiming(visible ? 1 : 0, { duration: visible ? 320 : 220, easing: EASE_SHEET, reduceMotion: ReduceMotion.System }, finished => {
+      'worklet';
+      if (finished && !visible) scheduleOnRN(setPresented, false);
+    }));
   }, [visible, progress]);
+  const dim = useAnimatedStyle(() => ({ opacity: progress.get() * .28 }));
+  const slide = useAnimatedStyle(() => ({ transform: [{ translateX: (progress.get() - 1) * drawerWidth }] }));
 
   return <Modal visible={presented} transparent animationType="none" onRequestClose={onClose} statusBarTranslucent>
     <SafeAreaProvider initialMetrics={initialWindowMetrics}>
       <View style={s.overlay}>
-        <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { backgroundColor: '#152B20', opacity: progress.interpolate({ inputRange: [0, 1], outputRange: [0, .28] }) }]} />
+        <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { backgroundColor: '#152B20' }, dim]} />
         <Pressable accessibilityRole="button" accessibilityLabel="Dismiss course menu" onPress={onClose} style={StyleSheet.absoluteFillObject} />
-        <Animated.View style={[s.drawer, { width: drawerWidth, transform: [{ translateX: progress.interpolate({ inputRange: [0, 1], outputRange: [-drawerWidth, 0] }) }] }]}>
+        <Animated.View style={[s.drawer, { width: drawerWidth }, slide]}>
           <SafeAreaView style={s.safe} edges={['top', 'bottom', 'left']}>
             <View style={s.header}><View style={{ flex: 1 }}><Text accessibilityRole="header" style={s.title}>Courses</Text><Text style={s.semester}>{semester}</Text></View>
-              <Pressable accessibilityRole="button" accessibilityLabel="Close course menu" onPress={onClose} hitSlop={6} style={s.close}><Feather name="x" size={22} color="#315F48" /></Pressable>
+              <PressableScale scaleTo={0.88} accessibilityRole="button" accessibilityLabel="Close course menu" onPress={onClose} hitSlop={6} style={s.close}><Feather name="x" size={22} color="#315F48" /></PressableScale>
             </View>
             <ScrollView contentContainerStyle={s.list}>
-              {courses.map(course => <Pressable accessibilityRole="button" accessibilityLabel={`Select ${course.code} ${course.short}`}
-                accessibilityState={{ selected: selectedId === course.id }} key={course.id} onPress={() => onSelect(course.id)}
+              {courses.map(course => <PressableScale scaleTo={0.98} accessibilityRole="button" accessibilityLabel={`Select ${course.code} ${course.short}`}
+                accessibilityState={{ selected: selectedId === course.id }} key={course.id} onPress={() => { if (selectedId !== course.id) haptic.select(); onSelect(course.id); }}
                 style={({ pressed }) => [s.course, selectedId === course.id && s.selected, pressed && s.pressed]}>
                 <Feather name="book-open" size={23} color={selectedId === course.id ? '#315F48' : '#96A18A'} />
                 <View style={{ flex: 1 }}><Text style={s.code}>{course.code}</Text><Text style={s.name}>{course.short}</Text></View>
-                {selectedId === course.id && <Feather name="check" size={18} color="#315F48" />}
-              </Pressable>)}
+                {selectedId === course.id && <Animated.View entering={enter.pop_in}><Feather name="check" size={18} color="#315F48" /></Animated.View>}
+              </PressableScale>)}
             </ScrollView>
           </SafeAreaView>
         </Animated.View>
