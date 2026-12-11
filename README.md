@@ -3,7 +3,7 @@
   <img src="frontend/assets/brand/courseflow-logo.svg" alt="CourseFlow logo" height="80">
 </picture>
 
-# CourseFlow
+# 
 
 CourseFlow helps students plan for their next class, track Canvas assignments and study from course materials. The Expo app runs on Web and Expo Go. FastAPI serves coursework and study tools, with PostgreSQL and pgvector for storage and retrieval.
 
