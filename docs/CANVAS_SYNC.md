@@ -1,5 +1,23 @@
 # Canvas synchronization
 
+## Which data is refreshed?
+
+| Data | How it reaches the app |
+| --- | --- |
+| Active courses, assignments, modules and file metadata | A sync job updates the PostgreSQL snapshot and visibility rules. |
+| Calendar, syllabus, grades and module item content | The API reads Canvas on demand using the configured student identity. |
+| Task completion, generated guides and quiz attempts | CourseFlow stores these locally in PostgreSQL. Sync does not submit work to Canvas. |
+
+In account mode, `GET /api/v1/canvas/connection` reports whether the session matches the configured Canvas identity. A connected status alone does not validate the token. Unlinked accounts skip automatic sync. See [account limits](ACCOUNT_AUTH.md#compatibility-and-limits).
+
+## Syllabus and next class
+
+`GET /api/v1/courses/{course_id}/syllabus` returns a summary, sources, warnings, an original Canvas link and a nullable `class_schedule`. The reader starts with the Canvas syllabus, checks explicit syllabus links and consults Course Home when details such as instructor, email, class time or office hours are missing. It fills missing fields without replacing values already found.
+
+A weekly rule needs recognizable weekdays, a time range with AM/PM information and a valid course time zone. For example, `MWF 9:00–9:50 AM` can provide a Monday/Wednesday/Friday rule. The app checks today through the next seven days, honors available date bounds and groups the earliest class day's courses by start time. This is a recurring schedule. Confirm cancellations and one-off changes in Canvas.
+
+If `class_schedule` is null, inspect the source text and time zone. Students can still open **Study** directly. See [the parser](../app/canvas/timetable.py) and [the frontend selector](../frontend/src/nextClass.mjs).
+
 ## User workflow
 
 Use **Profile → Sync now** or the **Sync** button in the Courses or Profile
@@ -27,7 +45,7 @@ own refresh button. Sync and calendar refresh only read from Canvas.
 - `canvas_sync_states` stores one row per user with the run ID, status, progress,
   heartbeat, started/finished/last-success timestamps, warnings, counts and the
   current authorized resource snapshot.
-- Apply migration `0003_canvas_sync_state` using `python -m alembic upgrade head`.
+- Run `python -m alembic upgrade head` to include both the sync state introduced in `0003_canvas_sync_state` and the account tables in `0004_account_auth`.
 - Run `python -m scripts.sync_canvas --skip-unavailable-files` from the
   repository root. Existing accounts use the same database lease and status as
   the web route. First-time CLI import can bootstrap a local user before

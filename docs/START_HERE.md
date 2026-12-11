@@ -59,7 +59,13 @@ python -m alembic upgrade head
 python -m alembic current
 ```
 
-The current migration head is `0003_canvas_sync_state`. The preceding migration adds the pgvector extension and the document embedding column.
+This checkout expects `0004_account_auth` (credentials, sessions and rate limits). Run `python -m alembic heads` to see the revision in your checkout and compare it with `current` for the connected database. The earlier `0003_canvas_sync_state` revision stores sync progress and visibility.
+
+### Updating an existing checkout
+
+Keep your existing `.env`. Compare it with [the example](../.env.example) for new settings. After updating dependencies, run the migration commands above even if you use demo sessions. In `frontend/`, run `npm ci` with the updated lockfile before restarting Expo. This installs the haptics, Reanimated and Worklets dependencies used by the new UI.
+
+### Start the API
 
 Start the API on loopback.
 
@@ -75,6 +81,7 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 
 ## Choose an integration path
 
+- **Registration without Canvas.** Follow [local account setup](ACCOUNT_AUTH.md#local-web-setup) to test registration and sign-out with an empty workspace.
 - **Synthetic backend smoke check.** Follow the section below to exercise enrolled course and task APIs without a school account.
 - **Canvas dashboard on a browser or phone.** Follow [Canvas development on Web and Expo Go](LOCAL_CANVAS.md) for the Canvas credentials, initial sync, and platform-specific startup commands.
 - **AI study with Canvas or a trusted local file.** Follow [AI study](AI_STUDY.md) for provider configuration, generation, and offline document tooling.
@@ -89,7 +96,7 @@ docker compose exec db psql -U courseflow -d courseflow -c "SELECT id FROM users
 python -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
 
-The SQL command assumes the default Compose database. If you configured another database, run the query against that database. In the root `.env` set `DEVELOPMENT_USER_ID` to the returned ID and `DEVELOPMENT_API_TOKEN` to the generated secret. Keep `APP_ENV=development` and restart the API after changing `.env`.
+The SQL command assumes the default Compose database. If you configured another database, run the query against that database. In the root `.env` set `DEVELOPMENT_USER_ID` to the returned ID and `DEVELOPMENT_API_TOKEN` to the generated secret. Keep `APP_ENV=development` and `ACCOUNT_AUTH_ENABLED=false`. Restart the API after changing `.env`.
 
 In the local [FastAPI docs](http://127.0.0.1:8000/docs), use **Authorize** with the development token. Try `GET /api/v1/courses` and the assignment endpoint for the returned course ID. You should see the synthetic Python course and homework. You can create and update a personal task with `POST /api/v1/tasks` and `PATCH /api/v1/tasks/{task_id}`. The synthetic data supports these API checks. The live dashboard and AI source picker need a configured Canvas account.
 
