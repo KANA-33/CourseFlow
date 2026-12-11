@@ -1,6 +1,13 @@
 # AI study
 
-On the Study tab, choose a course and an accessible Canvas file. Use **Generate preview**, **Generate review**, or **Generate practice quiz**. If you leave the topic blank, the app uses the file title. **Take practice quiz** on a saved review uses that review's source and topic. Study history is saved per student and course. The backend returns correct choices only after quiz submission.
+## From a class page to a quiz
+
+1. Open **Study** and choose a course, or use **To-do → Study next → Start preview**. The dashboard uses the syllabus timetable. The material picker uses dates in page titles, so confirm the selected reading before continuing.
+2. Choose **Preview** for one source or **Review** for up to eight sources in the same course. Leave the topic blank to use the source title.
+3. Select **Check materials**. Review readable text coverage, linked readings and warnings. This can fetch documents and public articles without calling OpenAI.
+4. Select **Generate preview** or **Generate review**. The app prepares each source, indexes missing embeddings and requests a cited guide. These provider calls may incur charges.
+5. To practice, open a review from history. Select **Check quiz materials** if prompted, then **Take practice quiz**. Submit one answer per question to reveal correct choices and explanations.
+6. Use **Recheck materials for updates** when readings change. A warning indicates that the current source text or selected range differs from the saved guide.
 
 ## Configure generation
 
@@ -12,7 +19,9 @@ The backend uses OpenAI's `text-embedding-3-small` for 1536-dimensional vectors 
 
 | Endpoint | Behavior |
 | --- | --- |
-| `GET /api/v1/courses/{course_id}/study-sources` | Lists supported Canvas files and records their metadata locally. When the file list returns 403, the backend checks accessible files referenced by published, unlocked modules. |
+| `GET /api/v1/courses/{course_id}/study-sources` | Lists accessible module pages and supported files and records their metadata locally. When the file list returns 403, the backend checks accessible files referenced by published, unlocked modules. |
+| `GET /api/v1/courses/{course_id}/study-sources/{file_id}/content` | Reads a class page's instructions and original links. |
+| `GET /api/v1/courses/{course_id}/study-sources/{file_id}/scope` | Returns readability, chunk count, fingerprint, readings and warnings before indexing. |
 | `POST /api/v1/courses/{course_id}/study-sources/{file_id}/prepare` | Rechecks current file access, downloads up to 25 MiB, extracts text with page or slide references, and indexes chunks. Unchanged chunks reuse existing embeddings. The temporary source file is removed after parsing. |
 | `POST /api/v1/courses/{course_id}/study-content` | Accepts a database `file_id`, a nonempty `topic`, and optionally `content_type` (`preview`, `review`, or `quiz`). The default is `review`. Retrieves authorized chunks, validates citations, and returns the saved result with HTTP 201. |
 | `GET /api/v1/courses/{course_id}/study-content` | Returns up to 30 recent records owned by the current student whose sources are still accessible. Add `/{content_id}` to read one saved result. |
@@ -20,7 +29,34 @@ The backend uses OpenAI's `text-embedding-3-small` for 1536-dimensional vectors 
 
 The backend checks enrollment and live Canvas file permissions on generation, history reads, and quiz submission. Canvas bearer credentials stay on the Canvas origin during file downloads. Embedding sends extracted text to OpenAI, and generation sends the topic and retrieved excerpts. Use synthetic or approved material for provider testing. Study results and attempts stay in CourseFlow.
 
-Supported files are PDF with readable text, PPTX, TXT, and MD. Image-only scans require OCR, which the current parser does not provide. The Canvas indexing endpoint rejects documents over 1,500 chunks. YouTube links in Study are topic searches.
+Supported files are PDF with readable text, PPTX, TXT, and MD. Image-only scans require OCR, which the current parser does not provide. The Canvas indexing endpoint rejects documents over 1,500 chunks. [Related video search](#related-youtube-videos) is optional and separate from guide generation.
+
+### Example requests
+
+Use CourseFlow IDs from `study-sources`, including for Canvas pages. Prepare every selected source first. For example, if the returned IDs are 12 and 18, send this JSON to `POST /api/v1/courses/{course_id}/study-content`.
+
+```json
+{
+  "content_type": "review",
+  "file_id": 12,
+  "additional_file_ids": [18],
+  "topic": "How do loops work?"
+}
+```
+
+If the saved review has ID 42, request its quiz at the same endpoint. Keep the same source set. A preview cannot include additional sources, and only a quiz can reference a review.
+
+```json
+{
+  "content_type": "quiz",
+  "file_id": 12,
+  "additional_file_ids": [18],
+  "review_id": 42,
+  "topic": "How do loops work?"
+}
+```
+
+Use the returned **quiz** ID in the attempts URL. A choice index of 0 selects the first option. If a saved item disappears from history, check current enrollment and access to every source before regenerating.
 
 ## Local document commands
 

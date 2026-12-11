@@ -1,8 +1,29 @@
 # Account authentication
 
+## Local Web setup
+
+Complete [backend setup and migrations](START_HERE.md) first. Run the commands below from the repository root with the virtual environment active. Choose one path.
+
+- **Test registration with an empty workspace.** Run the command below, then create an account in the browser. No Canvas token is needed.
+- **Keep an existing student's courses.** Skip public registration and follow [First account](#first-account) to add a login to the synced student.
+
+```sh
+python -c "from scripts.create_account import enable_local_web; enable_local_web()"
+```
+
+After enabling the local login UI, restart both services using [Run Expo Web](LOCAL_CANVAS.md#run-expo-web). Open `http://localhost:8082`. Register, sign out and sign back in. Check that an unlinked account has no courses and that Profile reports a disconnected Canvas account.
+
+| Mode | Backend in root `.env` | Expo in `frontend/.env.local` |
+| --- | --- | --- |
+| Local account on Web | `ACCOUNT_AUTH_ENABLED=true`, `AUTH_ALLOW_LOOPBACK_HTTP=true` and allowed browser origins | `EXPO_PUBLIC_ACCOUNT_AUTH=true`, `EXPO_PUBLIC_ALLOW_LOCAL_AUTH=true` |
+| Account over HTTPS | `ACCOUNT_AUTH_ENABLED=true`, loopback exception off, exact Web origins in `CORS_ORIGINS` | `EXPO_PUBLIC_ACCOUNT_AUTH=true`, `EXPO_PUBLIC_API_URL` set to the HTTPS API origin |
+| Single-student development demo | `ACCOUNT_AUTH_ENABLED=false` and the [demo configuration](LOCAL_CANVAS.md) | Remove or disable both account flags and clear any stale API URL override |
+
+Restart FastAPI and Expo after switching modes. Never put passwords or provider tokens in `EXPO_PUBLIC_*` variables.
+
 ## APIs
 
-- `POST /api/v1/auth/register`: display name, email, password and confirmation.
+- `POST /api/v1/auth/register`: `display_name`, `email`, `password` and `confirm_password`.
   Creates an unlinked user and logs them in using the same cookie/bearer contract.
   Duplicate normalized emails return 409; validation errors return 422 without
   echoing passwords. Separate registration counters allow 5 attempts per email
@@ -39,7 +60,6 @@ their courses and history; registering a new account does not transfer those rec
 From the repository root:
 
 ```sh
-source .venv/bin/activate
 python -m alembic upgrade head
 python -m scripts.create_account --user-id 1 --enable-local-web
 ```
@@ -51,11 +71,9 @@ The command uses the existing email or prompts for one, then asks twice for a
 in chat, source files or command-line arguments. This is a CourseFlow password.
 
 The explicit `--enable-local-web` flag updates ignored backend `.env` and
-frontend `.env.local` settings. Restart API and Expo afterwards. It enables
+frontend `.env.local` settings. Restart the API and Expo using [Run Expo Web](LOCAL_CANVAS.md#run-expo-web). It enables
 `ACCOUNT_AUTH_ENABLED`, `AUTH_ALLOW_LOOPBACK_HTTP`, `EXPO_PUBLIC_ACCOUNT_AUTH`
 and `EXPO_PUBLIC_ALLOW_LOCAL_AUTH`, and adds localhost web origins to CORS.
-To enable the local login/registration UI without provisioning an admin account,
-run `python -c "from scripts.create_account import enable_local_web; enable_local_web()"`.
 HTTP is allowed only in development with both a loopback peer and hostname.
 Phone account login and hosted deployments require HTTPS; use same-site frontend
 and API domains for strict cookies. Production refuses HTTP regardless of flags.
@@ -96,8 +114,10 @@ For a trusted local demo account that has no learning records, an administrator
 can attach its login and existing sessions to the configured Canvas identity:
 
 ```sh
-.venv/bin/python -m scripts.link_demo_account --from-user <unlinked-user-id>
+python -m scripts.link_demo_account --from-user UNLINKED_USER_ID
 ```
+
+Replace `UNLINKED_USER_ID` with the numeric ID of the empty login. Verify the owner and the configured target before running this command. Existing sessions for the source login will gain access to the target's Canvas records.
 
 The helper refuses populated source accounts or an occupied target login. Public
 registration never performs this binding automatically. It preserves the password,

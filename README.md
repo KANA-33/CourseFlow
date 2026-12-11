@@ -3,25 +3,32 @@
   <img src="frontend/assets/brand/courseflow-logo.svg" alt="CourseFlow logo" height="80">
 </picture>
 
-CourseFlow is a capstone project that brings Canvas coursework into a single dashboard and turns authorized course materials into study guides and practice quizzes. The current MVP runs locally on Expo Web and Expo Go with one configured Canvas student account.
+# CourseFlow
 
-## What works today
+CourseFlow helps students plan for their next class, track Canvas assignments and study from course materials. The Expo app runs on Web and Expo Go. FastAPI serves coursework and study tools, with PostgreSQL and pgvector for storage and retrieval.
 
-| Area | Current behavior |
-| --- | --- |
-| Dashboard | To-do, Courses, Study, and Profile show the configured demo term. To-do shows a weekly Canvas calendar and recommends the next upcoming assignment to review. |
-| Canvas | Sync imports active student courses, assignments, modules, and file metadata. Profile shows progress, access warnings, and the last successful sync. The app fetches calendar entries, course materials, and grades from Canvas as needed. |
-| Personal tasks | CourseFlow stores task completion in PostgreSQL. CourseFlow reads Canvas without changing assignments, submissions, or grades. |
-| AI study | Choose an accessible PDF, PPTX, TXT, or MD file to generate a cited preview, review, or practice quiz. Study history and quiz attempts are saved. Generation requires a backend OpenAI key. |
-| Accounts | Account creation, email/password login, logout, current-user lookup and revocable sessions are implemented. See [account setup](docs/ACCOUNT_AUTH.md). Local demo sessions remain optional; per-user Canvas OAuth is pending. |
+**Current scope:** Multiple CourseFlow users can register and sign in. Only one configured Canvas student can supply live course data per backend. New accounts open an empty workspace. **Connect Canvas** checks the existing link. Per-user Canvas OAuth is still planned.
 
-## Get started
+## Choose a setup
 
-1. Install Python and Docker, then follow [Local development setup](docs/START_HERE.md) to start PostgreSQL, apply migrations, and check the FastAPI service. You can run API smoke checks with synthetic data.
-2. For the working dashboard on a browser or phone, follow [Canvas development on Web and Expo Go](docs/LOCAL_CANVAS.md).
-3. To enable source-backed generation, follow [AI study](docs/AI_STUDY.md).
+Start with [local development setup](docs/START_HERE.md) to install dependencies, migrate the database and start the API. Then choose the path that matches your goal.
 
-With the backend running locally, open the [interactive API docs](http://127.0.0.1:8000/docs). The [service check](http://127.0.0.1:8000/api/v1/health) and [database check](http://127.0.0.1:8000/api/v1/health/db) isolate startup and database issues.
+| Goal | Instructions | What you need |
+| --- | --- | --- |
+| Test the API without Canvas | [Synthetic smoke check](docs/START_HERE.md#synthetic-backend-smoke-check) | Local database and demo records |
+| Test registration and login | [Account mode](docs/ACCOUNT_AUTH.md#local-web-setup) | Local database and matching frontend/backend flags |
+| See real coursework on Web or a phone | [Canvas demo](docs/LOCAL_CANVAS.md) | Authorized Canvas student token on the backend |
+| Sign in with existing demo data | [Bind the synced student](docs/ACCOUNT_AUTH.md#first-account) | Synced student ID and a CourseFlow password |
+| Generate study guides and quizzes | [AI study](docs/AI_STUDY.md) | Accessible course sources and a backend OpenAI key |
+
+With the API running, check [service health](http://127.0.0.1:8000/api/v1/health), [database health](http://127.0.0.1:8000/api/v1/health/db) and the [interactive API reference](http://127.0.0.1:8000/docs).
+
+## What students can do
+
+- **To-do** shows a weekly Canvas calendar and personal tasks. **Study next** suggests previews for the next class day when the syllabus provides a usable timetable. Task completion stays in CourseFlow.
+- **Courses** shows the Fall 2026 demo term, syllabus details, materials, schedules and visible grades. Canvas access is read-only.
+- **Study** checks class pages, linked readings and files before generation. Preview one source or review up to eight together, inspect citations, try a quiz from a review and request related videos.
+- **Profile** shows Canvas connection and sync status, including warnings and the last successful refresh. Unlinked accounts skip automatic sync.
 
 ## Repository structure
 

@@ -2,6 +2,8 @@
 
 Follow this guide to run the dashboard with one authorized Canvas student account. Web uses a localhost browser session. Expo Go can use an optional private-network development session.
 
+This guide uses **development sessions**. Keep `ACCOUNT_AUTH_ENABLED=false` and `EXPO_PUBLIC_ACCOUNT_AUTH` unset or false. For a password-protected demo, complete the initial Canvas import and identity setup below, then switch to [account setup](ACCOUNT_AUTH.md#first-account). To test registration alone, go straight to [local Web setup](ACCOUNT_AUTH.md#local-web-setup).
+
 ## Prepare the backend
 
 Follow [Local development setup](START_HERE.md) through the database migration. Use a development database dedicated to this Canvas account. In the repository-root `.env`, set `APP_ENV=development`, `CANVAS_BASE_URL` to the school's HTTPS Canvas origin, and `CANVAS_ACCESS_TOKEN` to an authorized token for the student account. Keep the token in the backend environment.
@@ -63,9 +65,18 @@ While LAN access is enabled, native clients that can reach the API from the priv
 
 The frontend currently filters courses to Fall 2026. If the sync succeeds and the dashboard is empty, check the synced course terms in the API before troubleshooting Canvas access.
 
-- Open **To-do** to see the selected week's Canvas calendar and, when present, **Study next**. Refreshing the calendar updates that week. Completing a personal task saves it in PostgreSQL. Canvas submission status is independent.
+- Open **To-do** to see the selected week's Canvas calendar. **Study next → Start preview** opens a course on the next class day. When no timetable can be confirmed, choose a course manually in **Study**. Refreshing the calendar updates that week. Completing a personal task saves it in PostgreSQL. Canvas submission status is independent.
 - Open **Courses** and check a course's Syllabus, Materials, and Schedule. The backend reads published material within the student's Canvas access and rejects locked items. Supported PDFs up to 25 MiB can show a first-page preview. The full files open in Canvas.
 - Open the course overview to check posted grades. The course total comes directly from the student's Canvas enrollment. Category points summarize visible grades. Hidden and unavailable scores stay blank.
 - Open **Profile → Sync now** to check progress, warnings, and the last successful sync timestamp. Check [Canvas synchronization](CANVAS_SYNC.md) for automatic refresh timing and [AI study](AI_STUDY.md) to enable generation.
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| Unexpected sign-in or account login disabled | Match the [account flags](ACCOUNT_AUTH.md#local-web-setup) across services and restart both. |
+| Profile shows disconnected after registration | New registrations start empty. Only the configured student's login has the existing Canvas link. |
+| Courses appear but there is no next class | Inspect the [syllabus response](CANVAS_SYNC.md#syllabus-and-next-class) for a usable schedule and term dates. |
+| Expo cannot resolve a motion or haptics package | Run `npm ci` inside `frontend/` with registry access, then restart Expo. |
 
 For the account-enabled frontend contract and verification commands, see the [frontend handoff](../frontend/README.md).
