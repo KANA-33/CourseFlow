@@ -7,7 +7,7 @@ import CourseDetail from './src/CourseDetail';
 import CoursePicker from './src/CoursePicker';
 import StudyWorkspace from './src/StudyWorkspace';
 import { gradeQuiz, visibleTasks } from './src/model.mjs';
-import { canvasSyncDisplay } from './src/profile.mjs';
+import { canvasSyncDisplay, canvasMaterialNotices } from './src/profile.mjs';
 import { accountAuthEnabled, api } from './src/api';
 import { buildLiveData, calendarTasks, currentTermCourses, CURRENT_TERM, friendlyDateTime } from './src/liveData.mjs';
 import { nextClassPreviews, classTimeLabel } from './src/nextClass.mjs';
@@ -496,6 +496,10 @@ function Workspace({ canvasConnection,canvasPending,onCheckCanvas,onSignOut,onSe
         {syncing && !!syncState?.message && <Text style={s.profileDetail}>{syncState.message}</Text>}
         {!!syncError && <Text accessibilityRole="alert" style={s.welcomeError}>{syncError}</Text>}
         {syncState?.warnings?.map((warning,index)=><Text key={index} style={s.profileDetail}>{warning}</Text>)}
+        {!!canvasMaterialNotices(syncState,D.courses).length&&<View style={{gap:8}}>
+          <Text style={s.sectionTitle}>Materials access</Text>
+          {canvasMaterialNotices(syncState,D.courses).map(notice=><Text key={notice.course_id} style={s.profileDetail}>{notice.message}</Text>)}
+        </View>}
         {linked&&<Button title={sync.action} icon="refresh-cw" spinning={syncing || requestingSync} primary disabled={syncing || requestingSync || refreshing || signingOut} onPress={syncCanvas} />}
         {!!canvasStatusError && <Text accessibilityRole="alert" style={s.welcomeError}>{canvasStatusError}</Text>}
         {onCheckCanvas&&<Button title={canvasPending?'Checking…':'Connect Canvas'} icon="link" disabled={!!canvasPending||signingOut} onPress={async()=>{const status=await onCheckCanvas();if(status)notify(status.status==='connected'?'Canvas connected.':'Canvas is not connected.');}}/>}

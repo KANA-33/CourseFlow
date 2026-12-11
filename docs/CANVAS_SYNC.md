@@ -50,7 +50,13 @@ metadata and the new visibility snapshot are committed together.
 - Courses absent from the current active student list lose visibility in courses,
   tasks and Calendar API access. Enrollment/history rows are retained.
 - A confirmed course-resource 403/404 records an access warning and removes that
-  resource's grants from the new snapshot. The [AI study APIs](AI_STUDY.md) also
+  resource's grants from the new snapshot. When only the full Files list returns
+  403, sync instead imports files linked from accessible, published Modules and
+  rechecks each file's permissions. It records a neutral materials-access notice;
+  denied individual files or module items still produce warnings. File grants
+  removed from Modules are removed from the new snapshot without deleting history.
+  Profile shows these notices only for courses in its current-term view, using
+  course codes or names. The [AI study APIs](AI_STUDY.md) also
   check course enrollment and live Canvas file access before serving results.
 - Whole-account authentication denial or token/account mismatch hides the cached
   account snapshot until a valid sync succeeds.

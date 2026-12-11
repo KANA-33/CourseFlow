@@ -6,6 +6,7 @@ from sqlalchemy import select
 from app.db.models import CanvasSyncState, Enrollment, Module, StudyTask, User
 from app.db.repository import upsert_assignment, upsert_course, upsert_file
 from app.schemas.canvas import CanvasAssignment, CanvasCourse, CanvasFile
+from app.canvas.study_sources import module_files
 
 
 class IdentityMismatch(ValueError):
@@ -28,7 +29,8 @@ def synchronize(db,client,*,skip_unavailable_files=False,allow_permission_change
         if 'name' not in course:
             warnings.append('A restricted course was omitted from the current view.')
             continue
-        resources={};available={}
+        resources={};available={};file_notice=None
+        label=course.get('course_code') or course['name']
         for number,kind in enumerate(('assignments','modules','files')):
             report(min(89,int((index+number/3)/max(1,len(courses))*90)),f'Reading course {index+1} of {len(courses)}: {kind}')
             try:
@@ -39,9 +41,18 @@ def synchronize(db,client,*,skip_unavailable_files=False,allow_permission_change
                 permitted=permitted or (allow_permission_changes and exc.response.status_code in (403,404))
                 if not permitted:raise
                 resources[kind]=[];available[kind]=False
-                warnings.append(f'Course {index+1}: {kind} access unavailable (HTTP {exc.response.status_code}).')
-                if kind=='files':skipped_files+=1
-        snapshot.append((course,resources,available))
+                if kind=='files':
+                    skipped_files+=1
+                    if exc.response.status_code==403 and available.get('modules'):
+                        denied_codes=[]
+                        resources[kind]=module_files(client,course['id'],resources['modules'],on_unavailable=denied_codes.append)
+                        available[kind]=True
+                        file_notice=(f'{label}: Canvas restricts the full Files list. Available materials are read through Modules and class pages.')
+                        if denied_codes:
+                            warnings.append(f'{label}: Some module materials could not be read (HTTP {", ".join(map(str,sorted(set(denied_codes))))}). Open them in Canvas or ask your instructor to check access.')
+                        continue
+                warnings.append(f'{label}: {kind} access unavailable (HTTP {exc.response.status_code}). Open Canvas or ask your instructor to check access.')
+        snapshot.append((course,resources,available,file_notice))
     report(92,'Applying complete snapshot')
     with db.begin():
         user=db.scalar(select(User).where(User.canvas_base_url==client.origin,User.canvas_user_id==str(identity['id'])))
@@ -54,12 +65,13 @@ def synchronize(db,client,*,skip_unavailable_files=False,allow_permission_change
             state=db.scalar(select(CanvasSyncState).where(CanvasSyncState.user_id==user.id).with_for_update())
             if state is None or state.run_id!=run_id:raise SupersededSync('Sync lease replaced')
         visible={};counts={'courses':len(snapshot),'assignments':0,'modules':0,'files':0}
-        for raw,resources,available in snapshot:
+        for raw,resources,available,file_notice in snapshot:
             course=upsert_course(db,CanvasCourse(canvas_base_url=client.origin,canvas_course_id=str(raw['id']),name=raw['name'],
                 course_code=raw.get('course_code'),term_name=(raw.get('term') or {}).get('name')))
             if db.get(Enrollment,(user.id,course.id)) is None:db.add(Enrollment(user_id=user.id,course_id=course.id,role='student'))
             entry={kind:[] for kind in ('assignments','modules','files')}
             entry.update({kind+'_available':value for kind,value in available.items()})
+            if file_notice:entry['file_access_notice']=file_notice
             for item in resources['assignments']:
                 if item.get('workflow_state')=='deleted' or item.get('published') is False:continue
                 row=upsert_assignment(db,course.id,CanvasAssignment(canvas_assignment_id=str(item['id']),title=item['name'],
