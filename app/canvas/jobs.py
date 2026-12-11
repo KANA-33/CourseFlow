@@ -22,10 +22,12 @@ def utc(value):
 
 
 def status_payload(state):
-    if state is None:return {'status':'idle','progress':0,'message':None,'warnings':[],'counts':{},'last_success_at':None,'started_at':None,'finished_at':None,'run_id':None}
+    if state is None:return {'status':'idle','progress':0,'message':None,'warnings':[],'notices':[],'counts':{},'last_success_at':None,'started_at':None,'finished_at':None,'run_id':None}
     return {key:(utc(getattr(state,key)).isoformat() if getattr(state,key) is not None else None)
             for key in ('started_at','finished_at','last_success_at')} | {
-        key:getattr(state,key) for key in ('status','progress','message','warnings','counts','run_id')}
+        key:getattr(state,key) for key in ('status','progress','message','warnings','counts','run_id')} | {
+        'notices':[{'course_id':int(course_id),'message':entry['file_access_notice']}
+                   for course_id,entry in (state.snapshot or {}).items() if entry.get('file_access_notice')]}
 
 
 def read_status(factory,user_id):

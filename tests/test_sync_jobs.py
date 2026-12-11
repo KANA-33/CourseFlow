@@ -13,7 +13,7 @@ from sqlalchemy.pool import StaticPool
 from app.canvas.jobs import SyncBusy, claim_sync, read_status, run_sync
 from app.canvas.visibility import resource_available, resource_ids, visible_courses
 from app.db.base import Base
-from app.db.models import Assignment, CanvasSyncState, Course, StudyTask, User
+from app.db.models import Assignment, CanvasSyncState, Course, CourseFile, StudyTask, User
 
 
 @pytest.fixture(params=['sqlite','postgres'])
@@ -127,6 +127,48 @@ def test_resource_permission_revocation_hides_old_data(factory,source):
         assert not resource_available(db,1,course.id,'assignments')
         assert resource_ids(db,1,course.id,'assignments')==[]
         assert db.scalar(select(Assignment)) is not None
+
+
+def test_files_restriction_uses_modules_without_granting_locked_or_revoked_files(factory,source):
+    source[0]['denied']='files'
+    source[0]['courses'][0]['course_code']='SOCY-215'
+    state={'linked':True,'file_status':200}
+    requested=[]
+    original=source[1]
+    def handle(request):
+        path=request.url.path;requested.append(path)
+        if path.endswith('/modules'):
+            return httpx.Response(200,json=[{'id':3,'name':'Open module'},{'id':4,'name':'Locked module','state':'locked'}])
+        if path.endswith('/modules/3/items'):
+            return httpx.Response(200,json=([
+                {'type':'File','content_id':99},{'type':'File','content_id':99},
+                {'type':'File','content_id':100,'content_details':{'locked_for_user':True}},
+                {'type':'File','content_id':101,'hidden_for_user':True}] if state['linked'] else []))
+        if path.endswith('/files/99'):
+            return httpx.Response(state['file_status'],json={'id':99,'filename':'Lecture.pdf'})
+        return original.handle_request(request)
+    fallback=(source[0],httpx.MockTransport(handle))
+    result=execute(factory,fallback)
+    assert result['status']=='succeeded' and not result['warnings']
+    assert result['counts']['files']==1
+    assert 'SOCY-215' in result['notices'][0]['message']
+    assert not any(path.endswith(('/files/100','/files/101','/modules/4/items')) for path in requested)
+    with factory() as db:
+        file=db.scalar(select(CourseFile));file_id=file.id;course_id=file.course_id
+        assert resource_ids(db,1,course_id,'files')==[file_id]
+    state['file_status']=403
+    result=execute(factory,fallback)
+    assert result['status']=='succeeded_with_warnings'
+    assert 'SOCY-215' in result['warnings'][0] and 'module materials' in result['warnings'][0]
+    with factory() as db:
+        assert db.get(CourseFile,file_id) is not None
+        assert resource_ids(db,1,course_id,'files')==[]
+    state.update(linked=False,file_status=200)
+    result=execute(factory,fallback)
+    assert result['status']=='succeeded' and result['counts']['files']==0
+    with factory() as db:
+        assert db.get(CourseFile,file_id) is not None
+        assert resource_ids(db,1,course_id,'files')==[]
 
 
 @pytest.mark.parametrize('failure',['auth','identity'])

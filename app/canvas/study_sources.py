@@ -19,19 +19,35 @@ def accessible_files(client,course):
         return [file for file in client.pages(path+'files') if unlocked(file) and supported(file)]
     except httpx.HTTPStatusError as error:
         if error.response.status_code!=403:raise
+    return [file for file in module_files(client,course.canvas_course_id) if supported(file)]
+
+
+def module_files(client,course_id,modules=None,*,on_unavailable=None):
+    """Read only files linked by accessible module items, checking each file."""
+    path=client.course_path(course_id,'')
+    def denied(error):
+        if error.response.status_code not in (403,404):raise error
+        if on_unavailable is not None:on_unavailable(error.response.status_code)
+    if modules is None:
+        try:modules=list(client.pages(path+'modules'))
+        except httpx.HTTPStatusError as error:
+            denied(error);return []
     ids=set()
-    for module in client.pages(path+'modules'):
-        if module.get('state')=='locked' or module.get('published') is False:continue
-        for item in client.pages(path+f'modules/{int(module["id"])}/items?include[]=content_details'):
-            if item.get('type')=='File' and unlocked(item) and not (item.get('content_details') or {}).get('locked_for_user'):
+    for module in modules:
+        if module.get('state')=='locked' or not unlocked(module):continue
+        try:items=list(client.pages(path+f'modules/{int(module["id"])}/items?include[]=content_details'))
+        except httpx.HTTPStatusError as error:
+            denied(error);continue
+        for item in items:
+            details=item.get('content_details') or {}
+            if item.get('type')=='File' and unlocked(item) and not details.get('locked_for_user') and not details.get('hidden_for_user'):
                 ids.add(int(item['content_id']))
     files=[]
     for file_id in sorted(ids):
         try:file=client.get(path+f'files/{file_id}')
         except httpx.HTTPStatusError as error:
-            if error.response.status_code in (403,404):continue
-            raise
-        if unlocked(file) and supported(file):files.append(file)
+            denied(error);continue
+        if unlocked(file):files.append(file)
     return files
 
 

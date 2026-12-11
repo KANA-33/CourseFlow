@@ -14,3 +14,8 @@ export function canvasSyncDisplay(state, { syncing = false, requesting = false, 
   }
   return { label: state ? 'Not yet synced' : 'Checking status…', action: 'Sync now', tone: 'neutral' };
 }
+
+export function canvasMaterialNotices(state, courses) {
+  const ids = new Set(courses.map(course => course.id));
+  return (state?.notices || []).filter(notice => ids.has(notice.course_id));
+}
